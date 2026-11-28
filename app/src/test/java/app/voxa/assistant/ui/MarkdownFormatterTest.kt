@@ -19,4 +19,12 @@ class MarkdownFormatterTest {
         assertTrue(parsed.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
         assertTrue(parsed.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
     }
+
+    @Test
+    fun attachesClickableLinkAnnotationsForMarkdownAndBareUrls() {
+        val parsed = MarkdownFormatter.parse("See [GrapheneOS](https://grapheneos.org) or https://example.com/docs.")
+        assertEquals("See GrapheneOS or https://example.com/docs.", parsed.text)
+        val links = parsed.getLinkAnnotations(0, parsed.text.length)
+        assertEquals(2, links.size)
+    }
 }

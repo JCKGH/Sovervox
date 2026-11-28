@@ -1,7 +1,10 @@
 package app.voxa.assistant.assistant
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Base64
 import app.voxa.assistant.config.ConfigStore
 import app.voxa.assistant.config.SecretStore
@@ -69,6 +72,9 @@ data class AssistantUiState(
     val messages: List<ChatItem> = emptyList(),
     val busy: Boolean = false,
     val listening: Boolean = false,
+    val speaking: Boolean = false,
+    val voiceOutputEnabled: Boolean = true,
+    val isDeviceLocked: Boolean = false,
     val amplitude: Float = 0f,
     val statusLine: String? = null,
     val pendingConfirmation: PendingConfirmation? = null,
@@ -96,6 +102,52 @@ class AssistantController(private val appContext: Context) {
 
     private val _state = MutableStateFlow(AssistantUiState())
     val state: StateFlow<AssistantUiState> = _state.asStateFlow()
+
+    init {
+        refreshVoiceOutputState()
+    }
+
+    fun isDeviceLocked(): Boolean {
+        val km = appContext.getSystemService(KeyguardManager::class.java)
+        return runCatching { km?.isKeyguardLocked == true }.getOrDefault(false)
+    }
+
+    /**
+     * Refreshes lock state and effective voice-output toggle:
+     * - Locked phone: uses Settings' `speakWhenLocked` (OFF by default).
+     * - Unlocked phone: remembers the user's last conversation toggle (`speakReplies`).
+     */
+    fun refreshVoiceOutputState() {
+        val cfg = ConfigStore.load(appContext)
+        val locked = isDeviceLocked()
+        val effectiveSpeak = if (locked) cfg.speakWhenLocked else cfg.speakReplies
+        _state.update { it.copy(isDeviceLocked = locked, voiceOutputEnabled = effectiveSpeak) }
+    }
+
+    /**
+     * Toggles whether replies are spoken aloud right from the conversation bar.
+     * When unlocked, persists as the remembered preference; when locked, toggles for the current session only
+     * (so locked default stays governed by Settings' `speakWhenLocked`).
+     */
+    fun toggleVoiceOutput() {
+        val locked = isDeviceLocked()
+        val next = !_state.value.voiceOutputEnabled
+        if (!next) {
+            speech.stopSpeaking()
+        }
+        if (!locked) {
+            val cfg = ConfigStore.load(appContext)
+            ConfigStore.save(appContext, cfg.copy(speakReplies = next))
+        }
+        _state.update { it.copy(isDeviceLocked = locked, voiceOutputEnabled = next, speaking = if (!next) false else it.speaking) }
+    }
+
+    fun openExternalUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("http://", ignoreCase = true)) return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean))
+        runCatching { launchExternal(intent) }
+    }
 
     @Volatile
     private var appLauncher: ((android.content.Intent) -> Unit)? = null
@@ -170,7 +222,7 @@ class AssistantController(private val appContext: Context) {
         pendingGate = null
         activeJob?.cancel()
         activeJob = null
-        _state.update { it.copy(busy = false, listening = false, amplitude = 0f, statusLine = null, pendingConfirmation = null) }
+        _state.update { it.copy(busy = false, listening = false, speaking = false, amplitude = 0f, statusLine = null, pendingConfirmation = null) }
     }
 
     fun resolveConfirmation(approved: Boolean) {
@@ -248,9 +300,27 @@ class AssistantController(private val appContext: Context) {
         }
     }
 
+    private fun speakIfAllowed(cfg: VoxaConfig, apiKey: String?, text: String) {
+        if (!_state.value.voiceOutputEnabled) return
+        scope.launch(Dispatchers.IO) {
+            WakeWordService.pauseForActiveTurn()
+            _state.update { it.copy(speaking = true) }
+            try {
+                speech.speak(cfg, apiKey, text)
+            } finally {
+                _state.update { it.copy(speaking = false) }
+                WakeWordService.resumeAfterTurn()
+            }
+        }
+    }
+
     private suspend fun submitPromptInternal(userText: String, spokenInput: Boolean) {
         val cfg = ConfigStore.load(appContext)
         val apiKey = SecretStore.read(appContext, ConfigStore.SECRET_LLM_KEY)
+        val lockedNow = isDeviceLocked()
+        if (lockedNow != _state.value.isDeviceLocked) {
+            refreshVoiceOutputState()
+        }
 
         if (cfg.offlineFastPathEnabled) {
             val offline = OfflineFastPath.match(userText)
@@ -259,16 +329,7 @@ class AssistantController(private val appContext: Context) {
                 val outcome = runOfflineAction(offline, cfg)
                 appendItem(ChatRole.ASSISTANT, outcome)
                 _state.update { it.copy(busy = false, statusLine = null) }
-                if (spokenInput || cfg.speakReplies) {
-                    scope.launch(Dispatchers.IO) {
-                        WakeWordService.pauseForActiveTurn()
-                        try {
-                            speech.speak(cfg, apiKey, outcome)
-                        } finally {
-                            WakeWordService.resumeAfterTurn()
-                        }
-                    }
-                }
+                speakIfAllowed(cfg, apiKey, outcome)
                 return
             }
         }
@@ -280,12 +341,12 @@ class AssistantController(private val appContext: Context) {
         }
 
         // Prewarm local TTS in parallel while waiting for the API response so speech starts immediately
-        if (cfg.speakReplies && cfg.useLocalTts) {
+        if (_state.value.voiceOutputEnabled && cfg.useLocalTts) {
             scope.launch(Dispatchers.IO) { speech.local.prewarmTts(cfg.preferKittenTts) }
         }
 
-        val wantsScreen = _state.value.includeScreenOnNextTurn ||
-            (screenSnapshot.hasAny && asksAboutScreen(userText))
+        val wantsScreen = !lockedNow && (_state.value.includeScreenOnNextTurn ||
+            (screenSnapshot.hasAny && asksAboutScreen(userText)))
 
         appendItem(ChatRole.USER, userText, attachedScreen = wantsScreen)
         _state.update { it.copy(busy = true, statusLine = "Thinking…", includeScreenOnNextTurn = false) }
@@ -302,7 +363,7 @@ class AssistantController(private val appContext: Context) {
         val hasHa = cfg.homeAssistantUrl.isNotBlank() && SecretStore.has(appContext, ConfigStore.SECRET_HA_TOKEN)
         val hasNc = cfg.nextcloudUrl.isNotBlank() && cfg.nextcloudUsername.isNotBlank() && SecretStore.has(appContext, ConfigStore.SECRET_NEXTCLOUD_PASS)
         val hasSearx = cfg.searxngUrl.isNotBlank()
-        val hasNotif = MessageBuffer.isEnabled(appContext)
+        val hasNotif = MessageBuffer.isEnabled(appContext) && !lockedNow
 
         val tools = ToolDefinitions.all(
             includeHomeAssistant = hasHa,
@@ -315,7 +376,7 @@ class AssistantController(private val appContext: Context) {
         while (steps < 6) {
             steps++
             val messagesForCall = buildList {
-                add(JSONObject().put("role", "system").put("content", buildSystemPrompt(cfg, hasHa, hasNc)))
+                add(JSONObject().put("role", "system").put("content", buildSystemPrompt(cfg, hasHa, hasNc, lockedNow)))
                 addAll(apiHistory.takeLast(24))
             }
 
@@ -341,16 +402,7 @@ class AssistantController(private val appContext: Context) {
                     apiHistory += JSONObject().put("role", "assistant").put("content", result.text)
                     appendItem(ChatRole.ASSISTANT, result.text)
                     _state.update { it.copy(busy = false, statusLine = null) }
-                    if (spokenInput || cfg.speakReplies) {
-                        scope.launch(Dispatchers.IO) {
-                            WakeWordService.pauseForActiveTurn()
-                            try {
-                                speech.speak(cfg, apiKey, result.text)
-                            } finally {
-                                WakeWordService.resumeAfterTurn()
-                            }
-                        }
-                    }
+                    speakIfAllowed(cfg, apiKey, result.text)
                     return
                 }
                 is LlmTurnResult.ToolCalls -> {
@@ -375,6 +427,24 @@ class AssistantController(private val appContext: Context) {
 
     private suspend fun executeTool(call: ToolCallRequest, cfg: VoxaConfig): String {
         val args = call.arguments()
+        val locked = isDeviceLocked()
+        val lockRestrictedTools = setOf(
+            "list_calendar_events",
+            "delete_calendar_event",
+            "list_reminders",
+            "complete_reminder",
+            "lookup_contact",
+            "make_call",
+            "send_sms",
+            "list_recent_messages",
+            "reply_to_message",
+            "open_app",
+        )
+        if (locked && call.name in lockRestrictedTools) {
+            val msg = "Unlock your phone first — Voxa won't access personal calendar, reminders, contacts, messages, or calls while locked."
+            appendItem(ChatRole.TOOL_NOTE, msg)
+            return "Blocked (phone is locked): $msg"
+        }
         return when (call.name) {
             "lookup_contact" -> withContext(Dispatchers.IO) {
                 val query = args.optString("query")
@@ -790,10 +860,15 @@ class AssistantController(private val appContext: Context) {
         _state.update { it.copy(messages = it.messages + ChatItem(role = role, text = text, attachedScreen = attachedScreen)) }
     }
 
-    private fun buildSystemPrompt(cfg: VoxaConfig, hasHa: Boolean, hasNc: Boolean): String {
+    private fun buildSystemPrompt(cfg: VoxaConfig, hasHa: Boolean, hasNc: Boolean, isLocked: Boolean): String {
         val now = ZonedDateTime.now()
         val nowStr = now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm z"))
         val extra = cfg.systemPromptExtra.trim().takeIf { it.isNotEmpty() }?.let { "\nUser preference: $it" }.orEmpty()
+        val lockNote = if (isLocked) {
+            "\nPRIVACY: The phone is currently LOCKED. Do not read or reveal calendar events, reminders/tasks, contacts, messages, or place calls/texts until the user unlocks the phone."
+        } else {
+            ""
+        }
         return """
             You are Voxa, a fast, private voice and screen assistant running on GrapheneOS.
             Current local date and time: $nowStr.
@@ -801,13 +876,13 @@ class AssistantController(private val appContext: Context) {
             Use tools whenever the user asks to perform an action:
             - Before calling or texting a named person, call lookup_contact first unless a number was provided.
             - make_call, send_sms, and reply_to_message automatically prompt the user with a native confirmation card; call them directly when asked.
-            - Use list_calendar_events / add_calendar_event for calendar events (synced via DAVx5).
+            - Use list_calendar_events / add_calendar_event / delete_calendar_event for calendar events (synced via DAVx5).
             - Use set_alarm / dismiss_alarm / set_timer for Google Clock alarms and timers.
             - Use navigate_to to geocode and open HERE WeGo Maps.
             ${if (hasNc) "- Use list_reminders / add_reminder / complete_reminder for Nextcloud reminders (Tasks.org)." else ""}
             ${if (hasHa) "- For smart home control, call ha_list_entities first if you are unsure of the exact entity_id, then ha_call_service." else ""}
             When screen text or a screenshot is attached, use it to answer the user's question about what is on screen.
-            $extra
+            $lockNote$extra
         """.trimIndent()
     }
 

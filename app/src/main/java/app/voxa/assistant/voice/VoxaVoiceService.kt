@@ -89,7 +89,7 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
         window?.setOnCancelListener { hide() }
         window?.window?.let { w ->
             @Suppress("DEPRECATION")
-            w.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            w.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             @Suppress("DEPRECATION")
             w.setDecorFitsSystemWindows(false)
             @Suppress("DEPRECATION")
@@ -115,7 +115,9 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        window?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.clearScreenContext()
+        controller.refreshVoiceOutputState()
         // Auto-start listening immediately when triggered as the system assistant
         if (controller.speech.hasRecordPermission()) {
             controller.startVoiceTurn()
@@ -131,6 +133,7 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     }
 
     override fun onHide() {
+        window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.setIntentLauncher(null)
         controller.stopCurrent()
         controller.clearScreenContext()

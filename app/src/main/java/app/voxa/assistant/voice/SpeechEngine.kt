@@ -73,6 +73,9 @@ class SpeechEngine(
     private var mediaPlayer: MediaPlayer? = null
 
     @Volatile
+    private var cloudLatch: java.util.concurrent.CountDownLatch? = null
+
+    @Volatile
     private var androidTts: TextToSpeech? = null
 
     @Volatile
@@ -87,6 +90,8 @@ class SpeechEngine(
 
     fun stopSpeaking() {
         local.stopSpeaking()
+        cloudLatch?.countDown()
+        cloudLatch = null
         runCatching {
             mediaPlayer?.stop()
             mediaPlayer?.release()
@@ -243,9 +248,9 @@ class SpeechEngine(
     }
 
     fun speak(cfg: VoxaConfig, apiKey: String?, text: String) {
-        if (!cfg.speakReplies || text.isBlank()) return
+        if (text.isBlank()) return
         stopSpeaking()
-        val spoken = text.replace(Regex("[*_`#]+"), "").take(1_200)
+        val spoken = text.replace(Regex("[*_`#]+"), "").take(1_600)
 
         if (cfg.useLocalTts && local.availableLocalTtsBundle(cfg.preferKittenTts) != null) {
             val localRes = local.speak(
@@ -280,6 +285,8 @@ class SpeechEngine(
         if (bytes != null && bytes.isNotEmpty()) {
             val tmp = File(ctx.cacheDir, "voxa_tts.mp3")
             tmp.writeBytes(bytes)
+            val latch = java.util.concurrent.CountDownLatch(1)
+            cloudLatch = latch
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -292,11 +299,21 @@ class SpeechEngine(
                     it.release()
                     if (mediaPlayer === it) mediaPlayer = null
                     tmp.delete()
+                    latch.countDown()
+                }
+                setOnErrorListener { player, _, _ ->
+                    player.release()
+                    if (mediaPlayer === player) mediaPlayer = null
+                    tmp.delete()
+                    latch.countDown()
+                    true
                 }
                 prepare()
                 start()
             }
             mediaPlayer = mp
+            runCatching { latch.await(90, java.util.concurrent.TimeUnit.SECONDS) }
+            if (cloudLatch === latch) cloudLatch = null
             return
         }
 

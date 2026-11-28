@@ -112,6 +112,7 @@ data class VoxaConfig(
     val ttsModel: String = "tts-kokoro",
     val ttsVoice: String = "af_heart",
     val speakReplies: Boolean = true,
+    val speakWhenLocked: Boolean = false,
     val useAndroidTtsFallback: Boolean = true,
     val useLocalStt: Boolean = true,
     val useLocalTts: Boolean = true,
@@ -160,6 +161,7 @@ object ConfigStore {
                 ttsModel = j.optString("ttsModel", "tts-kokoro"),
                 ttsVoice = j.optString("ttsVoice", "af_heart"),
                 speakReplies = j.optBoolean("speakReplies", true),
+                speakWhenLocked = j.optBoolean("speakWhenLocked", false),
                 useAndroidTtsFallback = j.optBoolean("useAndroidTtsFallback", true),
                 useLocalStt = j.optBoolean("useLocalStt", true),
                 useLocalTts = j.optBoolean("useLocalTts", true),
@@ -199,6 +201,7 @@ object ConfigStore {
             put("ttsModel", cfg.ttsModel.trim())
             put("ttsVoice", cfg.ttsVoice.trim())
             put("speakReplies", cfg.speakReplies)
+            put("speakWhenLocked", cfg.speakWhenLocked)
             put("useAndroidTtsFallback", cfg.useAndroidTtsFallback)
             put("useLocalStt", cfg.useLocalStt)
             put("useLocalTts", cfg.useLocalTts)

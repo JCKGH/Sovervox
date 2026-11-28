@@ -137,7 +137,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
             val track = buildAudioTrack(sr)
             activeTrack = track
             var started = false
-            var wroteAny = false
+            var totalFramesWritten = 0L
 
             try {
                 val cb = TtsStreamCallback { chunk ->
@@ -147,19 +147,42 @@ class LocalSherpaSpeech(private val ctx: Context) {
                         track.play()
                         started = true
                     }
-                    wroteAny = true
-                    writeChunk(track, chunk)
+                    val written = writeChunk(track, chunk)
+                    totalFramesWritten += written
+                    written == chunk.size && !stopFlag
                 }
                 engine.generateWithConfigAndCallback(clean, genCfg, cb)
                 cb.failure()?.let { throw it }
 
-                if (wroteAny && !stopFlag) {
-                    Thread.sleep(350L)
+                if (totalFramesWritten > 0L && !stopFlag) {
+                    // Drain the entire AudioTrack buffer so the end of the reply is never chopped off.
+                    val maxWaitMs = ((totalFramesWritten * 1000L / sr) + 1_500L).coerceAtMost(90_000L)
+                    val deadline = System.currentTimeMillis() + maxWaitMs
+                    var lastHead = -1L
+                    var stuckTicks = 0
+                    while (!stopFlag && System.currentTimeMillis() < deadline) {
+                        val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        if (head >= totalFramesWritten) break
+                        if (head == lastHead) {
+                            stuckTicks++
+                            if (stuckTicks > 25) break // ~1.25s stalled safety break
+                        } else {
+                            lastHead = head
+                            stuckTicks = 0
+                        }
+                        val remainingMs = ((totalFramesWritten - head) * 1000L / sr).coerceIn(20L, 60L)
+                        Thread.sleep(remainingMs)
+                    }
+                    if (!stopFlag) Thread.sleep(120L)
                 }
             } finally {
                 runCatching {
-                    track.pause()
-                    track.flush()
+                    if (stopFlag) {
+                        track.pause()
+                        track.flush()
+                    } else {
+                        track.stop()
+                    }
                     track.release()
                 }
                 if (activeTrack === track) activeTrack = null
@@ -167,15 +190,15 @@ class LocalSherpaSpeech(private val ctx: Context) {
         }
     }
 
-    private fun writeChunk(track: AudioTrack, samples: FloatArray): Boolean {
+    private fun writeChunk(track: AudioTrack, samples: FloatArray): Int {
         var offset = 0
         while (!stopFlag && offset < samples.size) {
             val n = minOf(4096, samples.size - offset)
             val written = track.write(samples, offset, n, AudioTrack.WRITE_BLOCKING)
-            if (written <= 0) return false
+            if (written <= 0) break
             offset += written
         }
-        return !stopFlag
+        return offset
     }
 
     private fun buildAudioTrack(sampleRate: Int): AudioTrack {

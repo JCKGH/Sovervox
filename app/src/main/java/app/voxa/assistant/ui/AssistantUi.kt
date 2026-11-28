@@ -9,22 +9,26 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -50,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.voxa.assistant.assistant.AssistantController
@@ -64,6 +72,7 @@ import app.voxa.assistant.assistant.ChatItem
 import app.voxa.assistant.assistant.ChatRole
 import app.voxa.assistant.assistant.ConfirmKind
 import app.voxa.assistant.assistant.PendingConfirmation
+import kotlinx.coroutines.delay
 
 private val VoxaDarkColors = darkColorScheme(
     primary = Color(0xFF7CB2FF),
@@ -89,10 +98,26 @@ fun AssistantOverlaySheet(
     controller: AssistantController,
     onDismiss: () -> Unit,
 ) {
+    val ui by controller.state.collectAsState()
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp.coerceAtLeast(240.dp)
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null
+    LaunchedEffect(isActive, ui.messages.size, lastInteractionMs) {
+        if (isActive) return@LaunchedEffect
+        val remaining = 30_000L - (System.currentTimeMillis() - lastInteractionMs)
+        if (remaining > 0L) delay(remaining)
+        val latest = controller.state.value
+        val stillIdle = !latest.busy && !latest.listening && !latest.speaking && latest.pendingConfirmation == null
+        if (stillIdle && System.currentTimeMillis() - lastInteractionMs >= 29_500L) {
+            onDismiss()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.45f))
+            .background(Color.Black.copy(alpha = 0.35f))
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
@@ -103,11 +128,20 @@ fun AssistantOverlaySheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.72f)
+                .wrapContentHeight()
+                .heightIn(max = maxSheetHeight)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            lastInteractionMs = System.currentTimeMillis()
+                        }
+                    }
+                }
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
-                    onClick = {},
+                    onClick = { lastInteractionMs = System.currentTimeMillis() },
                 ),
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -116,8 +150,10 @@ fun AssistantOverlaySheet(
             AssistantChatPane(
                 controller = controller,
                 onClose = onDismiss,
+                compact = true,
+                onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .navigationBarsPadding()
                     .imePadding(),
             )
@@ -129,6 +165,8 @@ fun AssistantOverlaySheet(
 fun AssistantChatPane(
     controller: AssistantController,
     onClose: (() -> Unit)? = null,
+    compact: Boolean = false,
+    onUserInteraction: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ui by controller.state.collectAsState()
@@ -163,10 +201,21 @@ fun AssistantChatPane(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+                if (ui.speaking && ui.statusLine == null) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "Speaking…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (ui.messages.isNotEmpty()) {
-                    IconButton(onClick = { controller.clearConversation() }) {
+                    IconButton(onClick = {
+                        onUserInteraction()
+                        controller.clearConversation()
+                    }) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Clear chat", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -178,12 +227,15 @@ fun AssistantChatPane(
             }
         }
 
-        // Screen context chip (only visible when Android supplied AssistStructure / Screenshot)
-        if (ui.screenAvailable) {
+        // Screen context chip (only visible when unlocked and Android supplied AssistStructure / Screenshot)
+        if (ui.screenAvailable && !ui.isDeviceLocked) {
             Spacer(Modifier.height(4.dp))
             FilterChip(
                 selected = ui.includeScreenOnNextTurn,
-                onClick = { controller.toggleIncludeScreen() },
+                onClick = {
+                    onUserInteraction()
+                    controller.toggleIncludeScreen()
+                },
                 leadingIcon = { Icon(Icons.Default.ScreenshotMonitor, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = {
                     val suffix = ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty()
@@ -200,55 +252,99 @@ fun AssistantChatPane(
             Spacer(Modifier.height(8.dp))
             ConfirmationCard(
                 card = card,
-                onApprove = { controller.resolveConfirmation(true) },
-                onCancel = { controller.resolveConfirmation(false) },
+                onApprove = {
+                    onUserInteraction()
+                    controller.resolveConfirmation(true)
+                },
+                onCancel = {
+                    onUserInteraction()
+                    controller.resolveConfirmation(false)
+                },
             )
+        }
+
+        // Message stream (in compact overlay mode, wraps tightly until conversation grows up to half screen)
+        if (ui.messages.isNotEmpty() || !compact) {
+            Spacer(Modifier.height(6.dp))
+            val listModifier = if (compact) {
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+            } else {
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            }
+            LazyColumn(
+                state = listState,
+                modifier = listModifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (ui.messages.isEmpty()) {
+                    item {
+                        Text(
+                            "Tap the mic or type to ask Venice AI, control Home Assistant, add DAVx5 calendar events & Nextcloud reminders, route in HERE WeGo, or place confirmed calls/texts.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 4.dp),
+                        )
+                    }
+                }
+                items(ui.messages, key = { it.id }) { msg ->
+                    ChatBubble(
+                        item = msg,
+                        onOpenUrl = { url ->
+                            onUserInteraction()
+                            controller.openExternalUrl(url)
+                        },
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(8.dp))
 
-        // Message stream
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (ui.messages.isEmpty()) {
-                item {
-                    Text(
-                        "Tap the mic or type to ask Venice AI, control Home Assistant, add DAVx5 calendar events & Nextcloud reminders, route in HERE WeGo, or place confirmed calls/texts.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp, horizontal = 4.dp),
-                    )
-                }
-            }
-            items(ui.messages, key = { it.id }) { msg ->
-                ChatBubble(msg)
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Composer + Voice button
+        // Composer + Voice Output Toggle + Mic/Send button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    onUserInteraction()
+                    draft = it
+                },
                 placeholder = { Text("Ask anything…") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
             )
+            // Inline mute / speak toggle (remembers last setting when unlocked; defaults to muted when locked)
+            IconButton(
+                onClick = {
+                    onUserInteraction()
+                    controller.toggleVoiceOutput()
+                },
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (ui.voiceOutputEnabled) MaterialTheme.colorScheme.surfaceVariant
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    ),
+            ) {
+                Icon(
+                    imageVector = if (ui.voiceOutputEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                    contentDescription = if (ui.voiceOutputEnabled) "Mute spoken replies" else "Speak replies aloud",
+                    tint = if (ui.voiceOutputEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (draft.isNotBlank()) {
                 IconButton(
                     onClick = {
+                        onUserInteraction()
                         val toSend = draft
                         draft = ""
                         controller.sendText(toSend)
@@ -261,9 +357,11 @@ fun AssistantChatPane(
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
                 }
             } else {
+                val activeStop = ui.listening || ui.busy || ui.speaking
                 IconButton(
                     onClick = {
-                        if (ui.listening || ui.busy) controller.stopCurrent() else controller.startVoiceTurn()
+                        onUserInteraction()
+                        if (activeStop) controller.stopCurrent() else controller.startVoiceTurn()
                     },
                     modifier = Modifier
                         .size(48.dp)
@@ -274,8 +372,8 @@ fun AssistantChatPane(
                         ),
                 ) {
                     Icon(
-                        if (ui.listening || ui.busy) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (ui.listening) "Stop listening" else "Speak",
+                        if (activeStop) Icons.Default.Stop else Icons.Default.Mic,
+                        contentDescription = if (activeStop) "Stop" else "Speak",
                         tint = MaterialTheme.colorScheme.onPrimary,
                     )
                 }
@@ -316,11 +414,13 @@ private fun ConfirmationCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(10.dp),
-                    )
+                    SelectionContainer {
+                        Text(
+                            body,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -351,7 +451,10 @@ private fun ConfirmationCard(
 }
 
 @Composable
-private fun ChatBubble(item: ChatItem) {
+private fun ChatBubble(
+    item: ChatItem,
+    onOpenUrl: (String) -> Unit,
+) {
     val isUser = item.role == ChatRole.USER
     val bg = when (item.role) {
         ChatRole.USER -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
@@ -364,6 +467,7 @@ private fun ChatBubble(item: ChatItem) {
         ChatRole.TOOL_NOTE -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val linkColor = MaterialTheme.colorScheme.primary
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -375,27 +479,31 @@ private fun ChatBubble(item: ChatItem) {
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.94f),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                if (item.attachedScreen) {
-                    Text(
-                        "Screen context included",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                }
-                if (item.role == ChatRole.ASSISTANT) {
-                    val styled = remember(item.text) {
-                        MarkdownFormatter.parse(
-                            markdown = item.text,
-                            codeBg = Color(0xFF0E131D),
-                            codeFg = Color(0xFF9AC5B0),
-                            headingColor = Color(0xFFE6EBF5),
+            SelectionContainer {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    if (item.attachedScreen) {
+                        Text(
+                            "Screen context included",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
+                        Spacer(Modifier.height(2.dp))
                     }
-                    Text(styled, style = MaterialTheme.typography.bodyMedium, color = fg)
-                } else {
-                    Text(item.text, style = MaterialTheme.typography.bodyMedium, color = fg)
+                    if (item.role == ChatRole.ASSISTANT) {
+                        val styled = remember(item.text) {
+                            MarkdownFormatter.parse(
+                                markdown = item.text,
+                                codeBg = Color(0xFF0E131D),
+                                codeFg = Color(0xFF9AC5B0),
+                                headingColor = Color(0xFFE6EBF5),
+                                linkColor = linkColor,
+                                onOpenUrl = onOpenUrl,
+                            )
+                        }
+                        Text(styled, style = MaterialTheme.typography.bodyMedium, color = fg)
+                    } else {
+                        Text(item.text, style = MaterialTheme.typography.bodyMedium, color = fg)
+                    }
                 }
             }
         }

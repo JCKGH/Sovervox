@@ -88,6 +88,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        VoxaApp.instance.controller.refreshVoiceOutputState()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -156,6 +161,12 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     var haTokenInput by remember { mutableStateOf("") }
     var ncPassInput by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var llmTestStatus by remember { mutableStateOf<String?>(null) }
+    var llmTestOk by remember { mutableStateOf<Boolean?>(null) }
+    var haTestStatus by remember { mutableStateOf<String?>(null) }
+    var haTestOk by remember { mutableStateOf<Boolean?>(null) }
+    var ncTestStatus by remember { mutableStateOf<String?>(null) }
+    var ncTestOk by remember { mutableStateOf<Boolean?>(null) }
     var downloadLabel by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableStateOf(0f) }
     var modelRefreshTick by remember { mutableIntStateOf(0) }
@@ -202,7 +213,10 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
 
     fun refreshCatalog(showStatus: Boolean) {
         scope.launch {
-            if (showStatus) statusText = "Connecting to AI API & loading available models…"
+            if (showStatus) {
+                llmTestOk = null
+                llmTestStatus = "Connecting to AI API & loading available models…"
+            }
             val key = SecretStore.read(ctx, ConfigStore.SECRET_LLM_KEY)
             val res = withContext(Dispatchers.IO) {
                 OpenAiClient().fetchModelCatalog(cfg.llmBaseUrl, key)
@@ -210,18 +224,53 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             res.onSuccess { cat ->
                 catalog = cat
                 if (showStatus) {
-                    statusText = "Connected: ${cat.chatModels.size} chat/tool, ${cat.visionModels.size} vision, ${cat.sttModels.size} STT, ${cat.ttsModels.size} TTS models loaded."
+                    llmTestOk = true
+                    llmTestStatus = "Connected: ${cat.chatModels.size} chat/tool, ${cat.visionModels.size} vision, ${cat.sttModels.size} STT, ${cat.ttsModels.size} TTS models loaded."
                 }
             }.onFailure { err ->
-                if (showStatus) statusText = "LLM test failed: ${err.message}"
+                if (showStatus) {
+                    llmTestOk = false
+                    llmTestStatus = "Connection failed: ${err.message}"
+                }
             }
         }
     }
 
-    // Automatically populate dropdowns when entering Settings if an API URL is configured
+    fun refreshNextcloudTaskLists(showStatus: Boolean) {
+        if (cfg.nextcloudUrl.isBlank() || cfg.nextcloudUsername.isBlank()) return
+        val pass = SecretStore.read(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS) ?: return
+        scope.launch {
+            if (showStatus) {
+                ncTestOk = null
+                ncTestStatus = "Testing Nextcloud CalDAV…"
+            }
+            val res = withContext(Dispatchers.IO) {
+                NextcloudCalDavClient(OpenAiClient.defaultHttpClient()).listTaskLists(cfg.nextcloudUrl, cfg.nextcloudUsername, pass)
+            }
+            res.onSuccess { lists ->
+                taskLists = lists.map { it.name }
+                if (showStatus) {
+                    ncTestOk = true
+                    ncTestStatus = "Connected: found ${lists.size} task list(s): ${lists.joinToString { it.name }}"
+                }
+            }.onFailure { err ->
+                if (showStatus) {
+                    ncTestOk = false
+                    ncTestStatus = "Nextcloud failed: ${err.message}"
+                }
+            }
+        }
+    }
+
+    // Automatically populate dropdowns when entering Settings
     LaunchedEffect(cfg.llmBaseUrl, hasLlmKey) {
         if (cfg.llmBaseUrl.isNotBlank() && (hasLlmKey || !cfg.llmBaseUrl.contains("venice.ai", ignoreCase = true))) {
             refreshCatalog(showStatus = false)
+        }
+    }
+    LaunchedEffect(cfg.nextcloudUrl, cfg.nextcloudUsername, hasNcPass) {
+        if (cfg.nextcloudUrl.isNotBlank() && cfg.nextcloudUsername.isNotBlank() && hasNcPass) {
+            refreshNextcloudTaskLists(showStatus = false)
         }
     }
 
@@ -302,6 +351,9 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Test AI Connection & Refresh Models") }
+        llmTestStatus?.let { msg ->
+            InlineTestBanner(text = msg, ok = llmTestOk)
+        }
 
         DropdownSelector(
             label = "Chat / Tool Model",
@@ -555,7 +607,16 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 ConfigStore.save(ctx, cfg)
             },
         )
-        ToggleRow("Speak replies aloud", cfg.speakReplies) { cfg = cfg.copy(speakReplies = it) }
+        ToggleRow("Speak replies aloud when unlocked", cfg.speakReplies) {
+            cfg = cfg.copy(speakReplies = it)
+            ConfigStore.save(ctx, cfg)
+            VoxaApp.instance.controller.refreshVoiceOutputState()
+        }
+        ToggleRow("Speak replies aloud when phone is locked (default off)", cfg.speakWhenLocked) {
+            cfg = cfg.copy(speakWhenLocked = it)
+            ConfigStore.save(ctx, cfg)
+            VoxaApp.instance.controller.refreshVoiceOutputState()
+        }
 
         HorizontalDivider()
         Text("Home Assistant (Tailnet HTTPS)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -577,20 +638,30 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         OutlinedButton(
             onClick = {
                 persist()
-                statusText = "Testing Home Assistant…"
+                haTestOk = null
+                haTestStatus = "Testing Home Assistant…"
                 scope.launch {
                     val token = SecretStore.read(ctx, ConfigStore.SECRET_HA_TOKEN).orEmpty()
                     val res = withContext(Dispatchers.IO) {
                         HomeAssistantClient(OpenAiClient.defaultHttpClient()).testConnection(cfg.homeAssistantUrl, token)
                     }
-                    statusText = res.fold(
-                        onSuccess = { "Home Assistant OK: $it" },
-                        onFailure = { "Home Assistant failed: ${it.message}" },
+                    res.fold(
+                        onSuccess = {
+                            haTestOk = true
+                            haTestStatus = "Home Assistant OK: $it"
+                        },
+                        onFailure = {
+                            haTestOk = false
+                            haTestStatus = "Home Assistant failed: ${it.message}"
+                        },
                     )
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Test Home Assistant") }
+        haTestStatus?.let { msg ->
+            InlineTestBanner(text = msg, ok = haTestOk)
+        }
 
         HorizontalDivider()
         Text("Nextcloud Reminders (CalDAV VTODO → Tasks.org)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -616,45 +687,29 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (taskLists.isNotEmpty()) {
-            DropdownSelector(
-                label = "Default Nextcloud Task List",
-                selectedValue = cfg.nextcloudDefaultTaskList.ifBlank { taskLists.first() },
-                options = taskLists,
-                onSelect = {
-                    cfg = cfg.copy(nextcloudDefaultTaskList = it)
-                    ConfigStore.save(ctx, cfg)
-                },
-            )
-        } else {
-            OutlinedTextField(
-                value = cfg.nextcloudDefaultTaskList,
-                onValueChange = { cfg = cfg.copy(nextcloudDefaultTaskList = it) },
-                label = { Text("Default Task List Name (blank = first list)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        DropdownSelector(
+            label = "Default Nextcloud Task List",
+            selectedValue = cfg.nextcloudDefaultTaskList.ifBlank { taskLists.firstOrNull() ?: "First available list (tap Test to load)" },
+            options = if (taskLists.isNotEmpty()) {
+                listOf("First available list") + taskLists
+            } else {
+                listOf(cfg.nextcloudDefaultTaskList.ifBlank { "First available list" })
+            },
+            onSelect = { chosen ->
+                cfg = cfg.copy(nextcloudDefaultTaskList = if (chosen == "First available list") "" else chosen)
+                ConfigStore.save(ctx, cfg)
+            },
+        )
         OutlinedButton(
             onClick = {
                 persist()
-                statusText = "Testing Nextcloud CalDAV…"
-                scope.launch {
-                    val pass = SecretStore.read(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS).orEmpty()
-                    val res = withContext(Dispatchers.IO) {
-                        NextcloudCalDavClient(OpenAiClient.defaultHttpClient()).listTaskLists(cfg.nextcloudUrl, cfg.nextcloudUsername, pass)
-                    }
-                    statusText = res.fold(
-                        onSuccess = { lists ->
-                            taskLists = lists.map { it.name }
-                            "Nextcloud OK: found ${lists.size} task list(s): ${lists.joinToString { it.name }}"
-                        },
-                        onFailure = { "Nextcloud failed: ${it.message}" },
-                    )
-                }
+                refreshNextcloudTaskLists(showStatus = true)
             },
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Test Nextcloud Reminders") }
+        ) { Text("Test Nextcloud Reminders & Refresh Lists") }
+        ncTestStatus?.let { msg ->
+            InlineTestBanner(text = msg, ok = ncTestOk)
+        }
 
         HorizontalDivider()
         Text("Apps, Search & Confirmations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -761,6 +816,21 @@ private fun DropdownSelector(
             }
         }
     }
+}
+
+@Composable
+private fun InlineTestBanner(text: String, ok: Boolean?) {
+    val color = when (ok) {
+        true -> MaterialTheme.colorScheme.secondary
+        false -> MaterialTheme.colorScheme.error
+        null -> MaterialTheme.colorScheme.primary
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = color,
+        fontWeight = FontWeight.Medium,
+    )
 }
 
 @Composable

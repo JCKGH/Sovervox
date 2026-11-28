@@ -147,27 +147,15 @@ class WakeWordService : Service() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val cfg = ConfigStore.load(applicationContext)
         val phrase = cfg.wakePhrase.ifBlank { "Hey Voxa" }
-        // Rare / multi-token phrases (like "Hey Graphene") need a small extra boost so the zipformer
-        // beam doesn't prune their subword sequence before completion.
-        val tokenCount = runCatching {
-            val bpe = assets.open("kws/bpe.model").use { it.readBytes() }
-            WakePhraseEncoder.encodeTokens(WakePhraseEncoder.parseBpeModel(bpe), phrase).size
-        }.getOrDefault(4)
-        val effectiveBoost = when {
-            tokenCount >= 8 -> 2.4f
-            tokenCount >= 6 -> 2.0f
-            else -> 1.6f
-        }
-        val effectiveThreshold = when {
-            tokenCount >= 7 -> (cfg.wakeSensitivity - 0.05f).coerceAtLeast(0.10f)
-            else -> cfg.wakeSensitivity
-        }
+        // Build keyword lines including common phonetic/ASR variants so rare names like
+        // "Hey Voxa" or "Hey Graphene" trigger reliably across accents and speakers.
+        val variants = WakePhraseEncoder.expandVariants(phrase)
         val keywordLines = runCatching {
             WakePhraseEncoder.buildKeywordLines(
                 assets = assets,
-                rawPhrases = phrase,
-                boost = effectiveBoost,
-                threshold = effectiveThreshold,
+                rawPhrases = variants.joinToString("\n"),
+                boost = 2.0f,
+                threshold = cfg.wakeSensitivity.coerceAtMost(0.25f),
             )
         }.onFailure { err ->
             _lastError.value = "Wake phrase encoding error: ${err.message}"
@@ -180,6 +168,7 @@ class WakeWordService : Service() {
             stopSelf()
             return
         }
+        android.util.Log.i("VoxaWake", "Wake loop starting: phrase='$phrase' variants=${variants.size} lines=${keywordLines.replace("\n", " | ")}")
 
         var vad: Vad? = null
         var kws: KeywordSpotter? = null
@@ -192,9 +181,9 @@ class WakeWordService : Service() {
                 VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = "vad/silero_vad.onnx",
-                        threshold = 0.45f,
+                        threshold = 0.35f,
                         minSilenceDuration = 0.25f,
-                        minSpeechDuration = 0.18f,
+                        minSpeechDuration = 0.12f,
                         windowSize = CHUNK_SAMPLES,
                     ),
                     sampleRate = SAMPLE_RATE,
@@ -213,11 +202,11 @@ class WakeWordService : Service() {
                         ),
                         tokens = "kws/tokens.txt",
                         modelType = "zipformer2",
-                        numThreads = 1,
+                        numThreads = 2,
                     ),
                     keywordsFile = "kws/keywords.txt",
-                    keywordsScore = 1.6f,
-                    keywordsThreshold = cfg.wakeSensitivity,
+                    keywordsScore = 2.0f,
+                    keywordsThreshold = cfg.wakeSensitivity.coerceAtMost(0.25f),
                     numTrailingBlanks = 2,
                 ),
             )
@@ -287,6 +276,8 @@ class WakeWordService : Service() {
                     _lastError.value = null
                     _statusDetail.value = "Listening for \"$phrase\""
                     var silencedLogged = false
+                    var lastDiagMs = 0L
+                    var peakRms = 0f
 
                     while (!stopFlag && !pausedForTurn) {
                         val n = recorder.read(shortBuf, 0, shortBuf.size)
@@ -298,8 +289,8 @@ class WakeWordService : Service() {
                                 silencedLogged = true
                                 silencedSinceMs = System.currentTimeMillis()
                                 _statusDetail.value = "Mic silenced by Android — auto-recovering…"
+                                android.util.Log.w("VoxaWake", "AudioRecord silenced by Android")
                             } else if (System.currentTimeMillis() - silencedSinceMs > 3_000L) {
-                                // Reopen AudioRecord so lock-screen / post-call mic silencing recovers automatically
                                 silencedSinceMs = System.currentTimeMillis()
                                 break
                             }
@@ -309,8 +300,18 @@ class WakeWordService : Service() {
                             _statusDetail.value = "Listening for \"$phrase\""
                         }
 
-                        for (i in 0 until n) floatBuf[i] = shortBuf[i] / 32768f
-                        val chunk = if (n == floatBuf.size) floatBuf else floatBuf.copyOf(n)
+                        var sumSq = 0.0
+                        for (i in 0 until n) {
+                            val s = shortBuf[i].toInt()
+                            sumSq += s * s
+                            floatBuf[i] = s / 32768f
+                        }
+                        val rms = kotlin.math.sqrt(sumSq / n).toFloat()
+                        if (rms > peakRms) peakRms = rms
+                        // Gentle software AGC boost for quiet/across-the-room speech (like phone on desk while locked)
+                        // without clipping loud close-up speech.
+                        val gain = if (rms in 18f..650f) (900f / rms).coerceIn(1f, 3.5f) else 1f
+                        val chunk = FloatArray(n) { idx -> (floatBuf[idx] * gain).coerceIn(-1f, 1f) }
 
                         seen += n
                         vad.acceptWaveform(chunk)
@@ -319,6 +320,13 @@ class WakeWordService : Service() {
                         preRoll.push(chunk)
                         verifyBuffer.push(chunk)
                         if (speech) lastSpeech = seen
+
+                        val nowDiag = System.currentTimeMillis()
+                        if (speech && nowDiag - lastDiagMs > 1_200L) {
+                            lastDiagMs = nowDiag
+                            android.util.Log.d("VoxaWake", "VAD speech rms=${rms.toInt()} peak=${peakRms.toInt()} stream=${stream != null} silenced=$silenced")
+                            peakRms = 0f
+                        }
 
                         if (speech && stream == null) {
                             stream = kws.createStream(keywordLines)
@@ -339,6 +347,7 @@ class WakeWordService : Service() {
                                 }
                             }
                             if (triggered) {
+                                android.util.Log.i("VoxaWake", "KEYWORD TRIGGERED! phrase='$phrase'")
                                 val wakeAudio = verifyBuffer.snapshot()
                                 preRoll.clear()
                                 verifyBuffer.clear()

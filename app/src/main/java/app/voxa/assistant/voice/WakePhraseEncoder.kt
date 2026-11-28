@@ -144,6 +144,7 @@ object WakePhraseEncoder {
         val lines = rawPhrases.split(',', '\n')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+            .distinctBy { it.uppercase() }
             .mapNotNull { phrase ->
                 val toks = encodeTokens(model, phrase)
                 if (toks.isEmpty() || !toks.all { it in knownTokens }) return@mapNotNull null
@@ -151,6 +152,36 @@ object WakePhraseEncoder {
                 "${toks.joinToString(" ")} :${"%.2f".format(java.util.Locale.US, boost)} #${"%.2f".format(java.util.Locale.US, threshold)} @$label"
             }
         return lines.joinToString("\n")
+    }
+
+    /**
+     * Generates lightweight phonetic/ASR spelling aliases for out-of-vocabulary or tech words so
+     * sherpa-onnx's GigaSpeech zipformer KWS spots them reliably (e.g. "Hey Voxa" also listens for
+     * "Hey Boxa"/"Hey Vaxa", "Hey Graphene" also listens for "Hey Grafeen"/"Hey Graphine").
+     */
+    fun expandVariants(rawPhrases: String): List<String> {
+        val base = rawPhrases.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val out = LinkedHashSet<String>()
+        for (p in base) {
+            out += p
+            val low = p.lowercase()
+            if ("voxa" in low) {
+                out += p.replace(Regex("voxa", RegexOption.IGNORE_CASE), "Vaxa")
+                out += p.replace(Regex("voxa", RegexOption.IGNORE_CASE), "Boxa")
+                out += p.replace(Regex("voxa", RegexOption.IGNORE_CASE), "Foxa")
+            }
+            if ("graphene" in low) {
+                out += p.replace(Regex("graphene", RegexOption.IGNORE_CASE), "Grafeen")
+                out += p.replace(Regex("graphene", RegexOption.IGNORE_CASE), "Graphine")
+                out += p.replace(Regex("graphene", RegexOption.IGNORE_CASE), "Graffine")
+                out += p.replace(Regex("graphene", RegexOption.IGNORE_CASE), "Graffeen")
+            }
+            if (low.startsWith("hey ")) {
+                // Also accept "A ..." or "Hay ..." when speakers say "Hey" quickly
+                out += "Hay " + p.substring(4)
+            }
+        }
+        return out.toList()
     }
 
     private class ProtoReader(private val b: ByteArray, private var pos: Int, private val end: Int) {

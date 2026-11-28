@@ -24,7 +24,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -136,6 +139,8 @@ fun AssistantOverlaySheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .wrapContentHeight()
                 .heightIn(max = maxSheetHeight)
                 .pointerInput(Unit) {
@@ -160,10 +165,7 @@ fun AssistantOverlaySheet(
                 onClose = onDismiss,
                 compact = true,
                 onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding(),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -383,6 +385,17 @@ fun AssistantChatPane(
                 },
                 placeholder = { Text("Ask anything…") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (draft.isNotBlank()) {
+                            onUserInteraction()
+                            val toSend = draft
+                            draft = ""
+                            controller.sendText(toSend)
+                        }
+                    },
+                ),
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
             )

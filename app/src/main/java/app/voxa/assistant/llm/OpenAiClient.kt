@@ -1,0 +1,205 @@
+package app.voxa.assistant.llm
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class ToolCallRequest(
+    val id: String,
+    val name: String,
+    val argumentsJson: String,
+) {
+    fun arguments(): JSONObject = runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
+}
+
+sealed class LlmTurnResult {
+    data class TextReply(val text: String, val rawAssistantMessage: JSONObject) : LlmTurnResult()
+    data class ToolCalls(
+        val calls: List<ToolCallRequest>,
+        val preambleText: String?,
+        val rawAssistantMessage: JSONObject,
+    ) : LlmTurnResult()
+    data class Error(val message: String) : LlmTurnResult()
+}
+
+/**
+ * OpenAI-compatible Chat Completions client.
+ * Works directly with Venice AI, OmniRoute, Ollama/vLLM/MLX on the tailnet, or any OpenAI-compatible server.
+ */
+class OpenAiClient(
+    private val http: OkHttpClient = defaultHttpClient(),
+) {
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        internal fun buildRequestJson(
+            model: String,
+            messages: List<JSONObject>,
+            tools: JSONArray,
+            isVenice: Boolean,
+            disableThinking: Boolean,
+            enableVeniceWebSearch: Boolean,
+            temperature: Double = 0.4,
+            maxTokens: Int = 700,
+        ): JSONObject {
+            val body = JSONObject().apply {
+                put("model", model)
+                put("messages", JSONArray().apply { messages.forEach { put(it) } })
+                put("temperature", temperature)
+                put("max_tokens", maxTokens)
+                if (tools.length() > 0) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+                if (isVenice) {
+                    val vp = JSONObject().apply {
+                        put("include_venice_system_prompt", false)
+                        if (disableThinking) {
+                            put("disable_thinking", true)
+                            put("strip_thinking_response", true)
+                        }
+                        if (enableVeniceWebSearch) {
+                            put("enable_web_search", "auto")
+                        }
+                    }
+                    put("venice_parameters", vp)
+                }
+            }
+            return body
+        }
+
+        internal fun parseResponse(rawBody: String): LlmTurnResult {
+            val root = runCatching { JSONObject(rawBody) }.getOrElse {
+                return LlmTurnResult.Error("Invalid JSON from model server.")
+            }
+            root.optJSONObject("error")?.let { err ->
+                val msg = err.optString("message").ifBlank { err.toString() }
+                return LlmTurnResult.Error(msg)
+            }
+            val choices = root.optJSONArray("choices")
+            if (choices == null || choices.length() == 0) {
+                return LlmTurnResult.Error("Model returned no choices.")
+            }
+            val msg = choices.getJSONObject(0).optJSONObject("message")
+                ?: return LlmTurnResult.Error("Model choice missing message.")
+
+            val toolCallsArr = msg.optJSONArray("tool_calls")
+            if (toolCallsArr != null && toolCallsArr.length() > 0) {
+                val calls = buildList {
+                    for (i in 0 until toolCallsArr.length()) {
+                        val tc = toolCallsArr.getJSONObject(i)
+                        val fn = tc.optJSONObject("function") ?: continue
+                        val name = fn.optString("name").trim()
+                        if (name.isEmpty()) continue
+                        val args = when (val a = fn.opt("arguments")) {
+                            is String -> a.ifBlank { "{}" }
+                            is JSONObject -> a.toString()
+                            null -> "{}"
+                            else -> "{}"
+                        }
+                        add(
+                            ToolCallRequest(
+                                id = tc.optString("id").ifBlank { "call_$i" },
+                                name = name,
+                                argumentsJson = args,
+                            ),
+                        )
+                    }
+                }
+                if (calls.isNotEmpty()) {
+                    val preamble = stripThinkBlocks(msg.optString("content", "")).takeIf { it.isNotBlank() }
+                    return LlmTurnResult.ToolCalls(calls, preamble, msg)
+                }
+            }
+
+            val content = stripThinkBlocks(msg.optString("content", "")).trim()
+            return LlmTurnResult.TextReply(content.ifBlank { "Done." }, msg)
+        }
+
+        internal fun stripThinkBlocks(text: String): String {
+            return text.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        }
+    }
+
+    fun chat(
+        baseUrl: String,
+        apiKey: String?,
+        model: String,
+        messages: List<JSONObject>,
+        tools: JSONArray,
+        disableThinking: Boolean,
+        enableVeniceWebSearch: Boolean,
+    ): LlmTurnResult {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
+        val isVenice = cleanBase.contains("venice.ai", ignoreCase = true)
+
+        val payload = buildRequestJson(
+            model = model,
+            messages = messages,
+            tools = tools,
+            isVenice = isVenice,
+            disableThinking = disableThinking,
+            enableVeniceWebSearch = enableVeniceWebSearch,
+        )
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .header("Accept", "application/json")
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+
+        return try {
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val parsed = runCatching {
+                        JSONObject(bodyStr).optJSONObject("error")?.optString("message")
+                    }.getOrNull()
+                    LlmTurnResult.Error("HTTP ${resp.code}: ${parsed?.takeIf { it.isNotBlank() } ?: bodyStr.take(240)}")
+                } else {
+                    parseResponse(bodyStr)
+                }
+            }
+        } catch (e: IOException) {
+            LlmTurnResult.Error("Network error reaching model: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    fun fetchModels(baseUrl: String, apiKey: String?): Result<List<String>> {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val url = "$cleanBase/models"
+        val reqBuilder = Request.Builder().url(url).get().header("Accept", "application/json")
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        return runCatching {
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${body.take(180)}")
+                val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.getJSONObject(i).optString("id")
+                        if (id.isNotBlank()) add(id)
+                    }
+                }.sorted()
+            }
+        }
+    }
+}

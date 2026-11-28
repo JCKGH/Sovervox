@@ -1,0 +1,282 @@
+package app.voxa.assistant.llm
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * OpenAI tool schemas offered to the LLM.
+ * High-risk tools (make_call, send_sms, reply_to_message) ALWAYS pass through the on-device confirmation gate.
+ */
+object ToolDefinitions {
+    private fun prop(type: String, description: String, enumValues: List<String>? = null): JSONObject =
+        JSONObject().apply {
+            put("type", type)
+            put("description", description)
+            if (enumValues != null) put("enum", JSONArray(enumValues))
+        }
+
+    private fun fn(
+        name: String,
+        description: String,
+        properties: Map<String, JSONObject>,
+        required: List<String> = emptyList(),
+    ): JSONObject = JSONObject().apply {
+        put("type", "function")
+        put(
+            "function",
+            JSONObject().apply {
+                put("name", name)
+                put("description", description)
+                put(
+                    "parameters",
+                    JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply { properties.forEach { (k, v) -> put(k, v) } })
+                        if (required.isNotEmpty()) put("required", JSONArray(required))
+                    },
+                )
+            },
+        )
+    }
+
+    fun all(
+        includeHomeAssistant: Boolean,
+        includeNextcloud: Boolean,
+        includeSearxng: Boolean,
+        includeNotifications: Boolean,
+    ): JSONArray = JSONArray().apply {
+        // Contacts, calls, SMS
+        put(
+            fn(
+                "lookup_contact",
+                "Find a person's phone number or email from the phone's contacts (including DAVx5 Nextcloud contacts). Always call this before making a call or sending an SMS if you only have a name.",
+                mapOf("query" to prop("string", "Person's name or nickname")),
+                listOf("query"),
+            ),
+        )
+        put(
+            fn(
+                "make_call",
+                "Initiate a phone call to a person or phone number. The app will show a confirmation button before dialing.",
+                mapOf(
+                    "recipient_name" to prop("string", "Display name of the person to call"),
+                    "phone_number" to prop("string", "Phone number to dial (or leave empty to resolve from recipient_name)"),
+                ),
+                listOf("recipient_name"),
+            ),
+        )
+        put(
+            fn(
+                "send_sms",
+                "Send an SMS text message to a person or phone number. The app will show a confirmation card with the exact recipient and text before sending.",
+                mapOf(
+                    "recipient_name" to prop("string", "Display name of the recipient"),
+                    "phone_number" to prop("string", "Phone number (optional if recipient_name matches a contact)"),
+                    "message" to prop("string", "Exact SMS message text"),
+                ),
+                listOf("recipient_name", "message"),
+            ),
+        )
+
+        // Calendar (Android CalendarContract -> covers DAVx5 Nextcloud + Google Calendars)
+        put(
+            fn(
+                "list_calendar_events",
+                "List calendar events across all visible phone calendars (including DAVx5 Nextcloud and Google calendars) for a date range.",
+                mapOf(
+                    "start_iso" to prop("string", "Start date/time in ISO-8601 local format e.g. 2026-11-27T00:00:00"),
+                    "end_iso" to prop("string", "End date/time in ISO-8601 local format e.g. 2026-11-28T23:59:59"),
+                ),
+                listOf("start_iso", "end_iso"),
+            ),
+        )
+        put(
+            fn(
+                "add_calendar_event",
+                "Create a new calendar event in the phone's calendar provider (synced via DAVx5).",
+                mapOf(
+                    "title" to prop("string", "Event title"),
+                    "start_iso" to prop("string", "Start time in ISO-8601 local format e.g. 2026-11-28T14:00:00"),
+                    "end_iso" to prop("string", "End time in ISO-8601 local format (defaults to +60 minutes)"),
+                    "all_day" to prop("boolean", "True for all-day event"),
+                    "location" to prop("string", "Optional event location"),
+                    "description" to prop("string", "Optional notes"),
+                    "calendar_name" to prop("string", "Optional target calendar name; defaults to user's preferred calendar"),
+                    "reminder_minutes" to prop("integer", "Optional alert minutes before start (e.g. 15)"),
+                ),
+                listOf("title", "start_iso"),
+            ),
+        )
+
+        // Alarms & Timers (Google Clock / default Clock via AlarmClock intents)
+        put(
+            fn(
+                "set_alarm",
+                "Set an alarm in the phone's Clock app (e.g. Google Clock).",
+                mapOf(
+                    "hour" to prop("integer", "24-hour clock hour (0-23)"),
+                    "minute" to prop("integer", "Minute (0-59)"),
+                    "label" to prop("string", "Optional alarm label"),
+                ),
+                listOf("hour", "minute"),
+            ),
+        )
+        put(
+            fn(
+                "dismiss_alarm",
+                "Dismiss an existing alarm at a specific time in the Clock app.",
+                mapOf(
+                    "hour" to prop("integer", "24-hour clock hour (0-23)"),
+                    "minute" to prop("integer", "Minute (0-59)"),
+                ),
+                listOf("hour", "minute"),
+            ),
+        )
+        put(
+            fn(
+                "set_timer",
+                "Start a countdown timer in the phone's Clock app (e.g. Google Clock).",
+                mapOf(
+                    "seconds" to prop("integer", "Duration in seconds"),
+                    "label" to prop("string", "Optional timer label"),
+                ),
+                listOf("seconds"),
+            ),
+        )
+
+        // Maps / HERE WeGo
+        put(
+            fn(
+                "navigate_to",
+                "Find a place or address (using OpenStreetMap Nominatim) and open it in HERE WeGo Maps ready to start routing.",
+                mapOf(
+                    "destination" to prop("string", "Address, place name, or business name to route to"),
+                    "mode" to prop("string", "Travel mode", listOf("driving", "walking", "transit", "bicycle")),
+                ),
+                listOf("destination"),
+            ),
+        )
+
+        // Device controls
+        put(
+            fn(
+                "set_flashlight",
+                "Turn the phone's rear flashlight torch on or off.",
+                mapOf("on" to prop("boolean", "True to turn on, false to turn off")),
+                listOf("on"),
+            ),
+        )
+        put(
+            fn(
+                "open_app",
+                "Open an installed app on the phone by name.",
+                mapOf("app_name" to prop("string", "App name e.g. Signal, Firefox, HERE WeGo, Tasks")),
+                listOf("app_name"),
+            ),
+        )
+        put(
+            fn(
+                "media_control",
+                "Control currently playing media on the phone.",
+                mapOf("action" to prop("string", "Playback command", listOf("play_pause", "play", "pause", "next", "previous", "stop"))),
+                listOf("action"),
+            ),
+        )
+
+        // Notifications / Messages
+        if (includeNotifications) {
+            put(
+                fn(
+                    "list_recent_messages",
+                    "Read recent unread messaging notifications held in memory on the phone (SMS, Signal, etc.).",
+                    mapOf("sender_filter" to prop("string", "Optional sender name to filter by")),
+                ),
+            )
+            put(
+                fn(
+                    "reply_to_message",
+                    "Reply directly to a recent incoming message notification using Android inline reply. Shows a confirmation card before sending.",
+                    mapOf(
+                        "notification_key" to prop("string", "The notification key returned by list_recent_messages"),
+                        "reply_text" to prop("string", "Exact reply message to send"),
+                    ),
+                    listOf("notification_key", "reply_text"),
+                ),
+            )
+        }
+
+        // Nextcloud Reminders (CalDAV VTODO -> syncs directly with Tasks.org via DAVx5)
+        if (includeNextcloud) {
+            put(
+                fn(
+                    "list_reminders",
+                    "List open tasks/reminders from Nextcloud CalDAV (synced to Tasks.org via DAVx5).",
+                    mapOf("list_name" to prop("string", "Optional task list name; omit for default list")),
+                ),
+            )
+            put(
+                fn(
+                    "add_reminder",
+                    "Add a new reminder/task to Nextcloud CalDAV (VTODO) so it syncs straight into Tasks.org.",
+                    mapOf(
+                        "title" to prop("string", "Reminder title"),
+                        "due_iso" to prop("string", "Optional due date/time in ISO-8601 local format e.g. 2026-11-28T09:00:00"),
+                        "notes" to prop("string", "Optional description"),
+                        "list_name" to prop("string", "Optional Nextcloud task list name"),
+                    ),
+                    listOf("title"),
+                ),
+            )
+            put(
+                fn(
+                    "complete_reminder",
+                    "Mark a Nextcloud reminder/task as completed by title or UID.",
+                    mapOf(
+                        "query" to prop("string", "Exact UID or partial title of the reminder to complete"),
+                        "list_name" to prop("string", "Optional task list name"),
+                    ),
+                    listOf("query"),
+                ),
+            )
+        }
+
+        // Home Assistant
+        if (includeHomeAssistant) {
+            put(
+                fn(
+                    "ha_list_entities",
+                    "Search Home Assistant devices/entities and their current states (lights, switches, climate, locks, covers, sensors, media players, scenes, scripts).",
+                    mapOf(
+                        "query" to prop("string", "Optional keyword to filter by friendly name or entity_id, e.g. 'kitchen' or 'thermostat'"),
+                        "domain" to prop("string", "Optional HA domain filter, e.g. light, switch, climate, lock, cover, sensor, scene, script"),
+                    ),
+                ),
+            )
+            put(
+                fn(
+                    "ha_call_service",
+                    "Call a Home Assistant service to control a smart home device, scene, or script.",
+                    mapOf(
+                        "domain" to prop("string", "HA service domain, e.g. light, switch, climate, cover, lock, scene, script, media_player"),
+                        "service" to prop("string", "Service name, e.g. turn_on, turn_off, toggle, set_temperature, lock, unlock"),
+                        "entity_id" to prop("string", "Target entity_id, e.g. light.living_room"),
+                        "data_json" to prop("string", "Optional JSON object of extra service fields, e.g. {\"brightness_pct\": 50}"),
+                    ),
+                    listOf("domain", "service"),
+                ),
+            )
+        }
+
+        // Private SearXNG web search
+        if (includeSearxng) {
+            put(
+                fn(
+                    "web_search",
+                    "Search the web privately through the user's SearXNG instance.",
+                    mapOf("query" to prop("string", "Search query")),
+                    listOf("query"),
+                ),
+            )
+        }
+    }
+}

@@ -1,0 +1,15 @@
+local.properties
+.gradle/
+.kotlin/
+build/
+app/build/
+.idea/
+*.iml
+*.jks
+*.keystore
+
+# Downloaded verified native libs & wake/VAD/espeak assets (fetch with ./tools/fetch_voice_assets.sh)
+app/src/main/jniLibs/
+app/src/main/assets/kws/
+app/src/main/assets/vad/
+app/src/main/assets/espeak-ng-data/

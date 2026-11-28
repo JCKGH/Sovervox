@@ -100,6 +100,19 @@ enum class LocalVoiceBundle(
                 url = "https://huggingface.co/csukuangfj2/kitten-nano-en-v0_8-fp32/resolve/eb4fe4f70801b2eb1c3f45be046ccd553c7575e7/tokens.txt",
             ),
         ),
+    ),
+    SPEAKER_TITANET(
+        id = "spk-titanet-small",
+        title = "TitaNet-Small (Local Owner Voiceprint)",
+        sizeSummary = "~40 MB",
+        files = listOf(
+            ModelFileSpec(
+                name = "nemo_en_titanet_small.onnx",
+                bytes = 40_257_283L,
+                sha256 = "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
+                url = "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/nemo_en_titanet_small.onnx",
+            ),
+        ),
     );
 
     val totalBytes: Long get() = files.sumOf { it.bytes }

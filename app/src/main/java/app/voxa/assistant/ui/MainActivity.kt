@@ -62,6 +62,8 @@ import app.voxa.assistant.config.ConfigStore
 import app.voxa.assistant.config.SecretStore
 import app.voxa.assistant.integrations.HomeAssistantClient
 import app.voxa.assistant.integrations.NextcloudCalDavClient
+import app.voxa.assistant.integrations.NotesBackend
+import app.voxa.assistant.integrations.NotesClient
 import app.voxa.assistant.llm.ModelCatalog
 import app.voxa.assistant.llm.OpenAiClient
 import app.voxa.assistant.system.CalendarHelper
@@ -160,6 +162,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     var llmKeyInput by remember { mutableStateOf("") }
     var haTokenInput by remember { mutableStateOf("") }
     var ncPassInput by remember { mutableStateOf("") }
+    var joplinPassInput by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf<String?>(null) }
     var llmTestStatus by remember { mutableStateOf<String?>(null) }
     var llmTestOk by remember { mutableStateOf<Boolean?>(null) }
@@ -167,6 +170,10 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     var haTestOk by remember { mutableStateOf<Boolean?>(null) }
     var ncTestStatus by remember { mutableStateOf<String?>(null) }
     var ncTestOk by remember { mutableStateOf<Boolean?>(null) }
+    var notesTestStatus by remember { mutableStateOf<String?>(null) }
+    var notesTestOk by remember { mutableStateOf<Boolean?>(null) }
+    var voiceprintStatus by remember { mutableStateOf<String?>(null) }
+    var voiceprintEnrolled by remember { mutableStateOf(VoxaApp.instance.controller.speakerVerifier.isEnrolled()) }
     var downloadLabel by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableStateOf(0f) }
     var modelRefreshTick by remember { mutableIntStateOf(0) }
@@ -180,6 +187,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     val hasLlmKey = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_LLM_KEY) }
     val hasHaToken = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_HA_TOKEN) }
     val hasNcPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS) }
+    val hasJoplinPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_JOPLIN_PASS) }
     val isDefaultAssistantBound = VoxaVoiceInteractionService.instance != null
 
     val permsLauncher = rememberLauncherForActivityResult(
@@ -202,6 +210,10 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         if (ncPassInput.isNotBlank()) {
             SecretStore.save(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS, ncPassInput.trim())
             ncPassInput = ""
+        }
+        if (joplinPassInput.isNotBlank()) {
+            SecretStore.save(ctx, ConfigStore.SECRET_JOPLIN_PASS, joplinPassInput.trim())
+            joplinPassInput = ""
         }
         if (cfg.wakeWordEnabled) {
             WakeWordService.start(ctx)
@@ -294,6 +306,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                             Manifest.permission.READ_CALENDAR,
                             Manifest.permission.WRITE_CALENDAR,
                             Manifest.permission.ACCESS_COARSE_LOCATION,
+                            Manifest.permission.CAMERA,
                         ),
                     )
                 },
@@ -499,6 +512,69 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         ) { Text("Preview Local Voice") }
 
         ToggleRow("Offline fast-path (timers, alarms, flashlight, media)", cfg.offlineFastPathEnabled) { cfg = cfg.copy(offlineFastPathEnabled = it) }
+        ToggleRow("Follow-up conversation mode (auto-listen after speaking)", cfg.followUpConversationMode) {
+            cfg = cfg.copy(followUpConversationMode = it)
+            ConfigStore.save(ctx, cfg)
+        }
+        ToggleRow("Hands-free voice confirmation ('Yes' / 'Cancel' for cards)", cfg.voiceConfirmationEnabled) {
+            cfg = cfg.copy(voiceConfirmationEnabled = it)
+            ConfigStore.save(ctx, cfg)
+        }
+
+        HorizontalDivider()
+        Text("Privacy, Security & Owner Voiceprint", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        ToggleRow("Allow adding calendar/reminders while phone is locked", cfg.allowWritesWhenLocked) {
+            cfg = cfg.copy(allowWritesWhenLocked = it)
+            ConfigStore.save(ctx, cfg)
+        }
+        ToggleRow("Require owner voiceprint for wake word (TitaNet-Small)", cfg.speakerVerificationEnabled) {
+            cfg = cfg.copy(speakerVerificationEnabled = it)
+            ConfigStore.save(ctx, cfg)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = {
+                    val verifier = VoxaApp.instance.controller.speakerVerifier
+                    if (!verifier.isModelReady()) {
+                        voiceprintStatus = "Download TitaNet-Small below first."
+                        return@OutlinedButton
+                    }
+                    voiceprintStatus = "Listening — say your wake phrase clearly (2-3s)…"
+                    scope.launch(Dispatchers.IO) {
+                        val wav = VoxaApp.instance.controller.speech.recordUntilSilence(maxDurationMs = 4_500L, silenceStopMs = 1_200L)
+                        val msg = if (wav == null) {
+                            "No audio captured — check mic permission."
+                        } else {
+                            verifier.enrollFromWav(wav).fold(
+                                onSuccess = { n ->
+                                    voiceprintEnrolled = true
+                                    "Voiceprint sample #$n saved securely in Keystore (2-3 samples recommended)."
+                                },
+                                onFailure = { "Enrollment failed: ${it.message}" },
+                            )
+                        }
+                        withContext(Dispatchers.Main) { voiceprintStatus = msg }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text(if (voiceprintEnrolled) "Add Voice Sample" else "Enroll Voiceprint") }
+            if (voiceprintEnrolled) {
+                OutlinedButton(
+                    onClick = {
+                        VoxaApp.instance.controller.speakerVerifier.clearEnrollment()
+                        voiceprintEnrolled = false
+                        voiceprintStatus = "Voiceprint cleared."
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Clear Voiceprint") }
+            }
+        }
+        voiceprintStatus?.let { InlineTestBanner(text = it, ok = voiceprintEnrolled) }
+        Text(
+            "Built-in protections: lock-screen chat isolation, HA lock/alarm/cover gate, prompt-injection taint confirmation, sensitive-app screen denylist, and zero HTTP redirects.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         downloadLabel?.let { dl ->
             Text(dl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -712,7 +788,112 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         }
 
         HorizontalDivider()
-        Text("Apps, Search & Confirmations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Notes (Joplin / Nextcloud Notes / Local)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        val selectedNotesBackend = NotesBackend.of(cfg.notesBackend)
+        DropdownSelector(
+            label = "Notes Backend",
+            selectedValue = selectedNotesBackend.label,
+            options = NotesBackend.entries.map { it.label },
+            onSelect = { chosen ->
+                val b = NotesBackend.entries.firstOrNull { it.label == chosen } ?: NotesBackend.JOPLIN_SERVER
+                cfg = cfg.copy(notesBackend = b.id)
+                ConfigStore.save(ctx, cfg)
+            },
+        )
+        if (selectedNotesBackend == NotesBackend.JOPLIN_SERVER) {
+            OutlinedTextField(
+                value = cfg.joplinServerUrl,
+                onValueChange = { cfg = cfg.copy(joplinServerUrl = it) },
+                label = { Text("Joplin Server URL (e.g. https://joplin.example.ts.net)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = cfg.joplinEmail,
+                onValueChange = { cfg = cfg.copy(joplinEmail = it) },
+                label = { Text("Joplin Account Email") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = joplinPassInput,
+                onValueChange = { joplinPassInput = it },
+                label = { Text(if (hasJoplinPass) "Joplin Password (saved — paste to replace)" else "Joplin Password") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = cfg.joplinDefaultNotebook,
+                onValueChange = { cfg = cfg.copy(joplinDefaultNotebook = it) },
+                label = { Text("Default Joplin Notebook (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedButton(
+                onClick = {
+                    persist()
+                    notesTestOk = null
+                    notesTestStatus = "Testing Joplin Server…"
+                    scope.launch {
+                        val pass = SecretStore.read(ctx, ConfigStore.SECRET_JOPLIN_PASS).orEmpty()
+                        val res = withContext(Dispatchers.IO) {
+                            NotesClient(OpenAiClient.defaultHttpClient()).testJoplinServer(cfg.joplinServerUrl, cfg.joplinEmail, pass)
+                        }
+                        res.fold(
+                            onSuccess = {
+                                notesTestOk = true
+                                notesTestStatus = it
+                            },
+                            onFailure = {
+                                notesTestOk = false
+                                notesTestStatus = "Joplin failed: ${it.message}"
+                            },
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Test Joplin Server") }
+            notesTestStatus?.let { InlineTestBanner(text = it, ok = notesTestOk) }
+            Text(
+                "Note: If your Joplin sync uses End-to-End Encryption (E2EE), switch Notes Backend to 'Joplin Android App (Share)' so notes are encrypted locally by the Joplin app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (selectedNotesBackend == NotesBackend.NEXTCLOUD_NOTES) {
+            OutlinedButton(
+                onClick = {
+                    persist()
+                    notesTestOk = null
+                    notesTestStatus = "Testing Nextcloud Notes…"
+                    scope.launch {
+                        val pass = SecretStore.read(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS).orEmpty()
+                        val res = withContext(Dispatchers.IO) {
+                            NotesClient(OpenAiClient.defaultHttpClient()).testNextcloudNotes(cfg.nextcloudUrl, cfg.nextcloudUsername, pass)
+                        }
+                        res.fold(
+                            onSuccess = {
+                                notesTestOk = true
+                                notesTestStatus = it
+                            },
+                            onFailure = {
+                                notesTestOk = false
+                                notesTestStatus = "Nextcloud Notes failed: ${it.message}"
+                            },
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Test Nextcloud Notes") }
+            notesTestStatus?.let { InlineTestBanner(text = it, ok = notesTestOk) }
+        }
+
+        HorizontalDivider()
+        Text("Apps, Weather, Search & Confirmations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        ToggleRow("Use Fahrenheit (°F) for weather forecasts", cfg.weatherFahrenheit) {
+            cfg = cfg.copy(weatherFahrenheit = it)
+            ConfigStore.save(ctx, cfg)
+        }
         OutlinedTextField(
             value = cfg.searxngUrl,
             onValueChange = { cfg = cfg.copy(searxngUrl = it) },

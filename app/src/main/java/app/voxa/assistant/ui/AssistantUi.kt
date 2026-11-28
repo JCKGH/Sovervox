@@ -30,11 +30,14 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ScreenshotMonitor
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
@@ -102,7 +105,7 @@ fun AssistantOverlaySheet(
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp.coerceAtLeast(240.dp)
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null
+    val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null || ui.pendingUnlock != null
     LaunchedEffect(isActive, ui.messages.size, lastInteractionMs) {
         if (isActive) return@LaunchedEffect
         val remaining = 30_000L - (System.currentTimeMillis() - lastInteractionMs)
@@ -227,7 +230,7 @@ fun AssistantChatPane(
             }
         }
 
-        // Screen context chip (only visible when unlocked and Android supplied AssistStructure / Screenshot)
+        // Screen / camera context chip (only visible when unlocked)
         if (ui.screenAvailable && !ui.isDeviceLocked) {
             Spacer(Modifier.height(4.dp))
             FilterChip(
@@ -236,15 +239,56 @@ fun AssistantChatPane(
                     onUserInteraction()
                     controller.toggleIncludeScreen()
                 },
-                leadingIcon = { Icon(Icons.Default.ScreenshotMonitor, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = {
-                    val suffix = ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty()
-                    Text(
-                        if (ui.includeScreenOnNextTurn) "Screen attached for next question$suffix"
-                        else "Ask about this screen$suffix",
+                leadingIcon = {
+                    Icon(
+                        if (ui.hasAttachedPhoto) Icons.Default.CameraAlt else Icons.Default.ScreenshotMonitor,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
                     )
                 },
+                label = {
+                    val labelText = when {
+                        ui.hasAttachedPhoto -> if (ui.includeScreenOnNextTurn) "Camera photo attached for next question" else "Attach camera photo"
+                        ui.screenBlockedByDenylist && !ui.includeScreenOnNextTurn -> "Protected app — tap to explicitly share screen"
+                        ui.includeScreenOnNextTurn -> "Screen attached for next question" + (ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty())
+                        else -> "Ask about this screen" + (ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty())
+                    }
+                    Text(labelText)
+                },
             )
+        }
+
+        // Seamless one-tap Unlock & Continue banner when a locked-screen request needs unlock
+        ui.pendingUnlock?.let { lockedReq ->
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock required to continue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(lockedReq.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onUserInteraction()
+                            controller.requestUnlockAndContinue()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Unlock & Continue")
+                    }
+                }
+            }
         }
 
         // Mandatory confirmation card for Calls, SMS, and Message Replies
@@ -304,12 +348,28 @@ fun AssistantChatPane(
 
         Spacer(Modifier.height(8.dp))
 
-        // Composer + Voice Output Toggle + Mic/Send button
+        // Composer + Camera + Voice Output Toggle + Mic/Send button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            IconButton(
+                onClick = {
+                    onUserInteraction()
+                    controller.requestCameraPhoto()
+                },
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CameraAlt,
+                    contentDescription = "Ask about a photo",
+                    tint = if (ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = {
@@ -397,7 +457,11 @@ private fun ConfirmationCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = if (card.kind == ConfirmKind.CALL) Icons.Default.Call else Icons.Default.Sms,
+                    imageVector = when (card.kind) {
+                        ConfirmKind.CALL -> Icons.Default.Call
+                        ConfirmKind.SECURITY_ACTION -> Icons.Default.Security
+                        else -> Icons.Default.Sms
+                    },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )

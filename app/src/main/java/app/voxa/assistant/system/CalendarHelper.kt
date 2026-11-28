@@ -233,6 +233,50 @@ object CalendarHelper {
         }
     }
 
+    fun updateEvent(
+        ctx: Context,
+        eventId: Long?,
+        titleQuery: String?,
+        newTitle: String?,
+        newStartIso: String?,
+        newEndIso: String?,
+        newLocation: String?,
+    ): Result<String> = runCatching {
+        require(canRead(ctx) && canWrite(ctx)) { "Calendar read/write permissions not granted." }
+        val zone = ZoneId.systemDefault()
+        val targetId: Long = if (eventId != null && eventId > 0L) {
+            eventId
+        } else {
+            val q = titleQuery?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                ?: error("Provide event_id or title to update a calendar event.")
+            val start = ZonedDateTime.now(zone).minusDays(7).toLocalDate().toString()
+            val end = ZonedDateTime.now(zone).plusDays(90).toLocalDate().toString()
+            val events = listEvents(ctx, start, end).getOrThrow()
+            val match = events.firstOrNull { it.title.trim().equals(q, ignoreCase = true) }
+                ?: events.firstOrNull { it.title.lowercase().contains(q) }
+                ?: error("No calendar event matching '$titleQuery' found.")
+            match.id
+        }
+
+        val cv = ContentValues()
+        newTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { cv.put(Events.TITLE, it) }
+        newLocation?.trim()?.let { cv.put(Events.EVENT_LOCATION, it) }
+        if (!newStartIso.isNullOrBlank()) {
+            val s = parseLocalOrZoned(newStartIso, zone, startOfDay = true)
+            val e = if (!newEndIso.isNullOrBlank()) parseLocalOrZoned(newEndIso, zone, startOfDay = false) else s.plusHours(1)
+            cv.put(Events.DTSTART, s.toInstant().toEpochMilli())
+            cv.put(Events.DTEND, e.toInstant().toEpochMilli())
+            cv.put(Events.EVENT_TIMEZONE, zone.id)
+        } else if (!newEndIso.isNullOrBlank()) {
+            val e = parseLocalOrZoned(newEndIso, zone, startOfDay = false)
+            cv.put(Events.DTEND, e.toInstant().toEpochMilli())
+        }
+        require(cv.size() > 0) { "No fields specified to update." }
+        val uri = ContentUris.withAppendedId(Events.CONTENT_URI, targetId)
+        val rows = ctx.contentResolver.update(uri, cv, null, null)
+        if (rows > 0) "Updated calendar event #$targetId." else error("Could not update calendar event #$targetId.")
+    }
+
     fun formatEvent(e: CalendarEventItem): String {
         val zone = ZoneId.systemDefault()
         val timeText = if (e.allDay) {

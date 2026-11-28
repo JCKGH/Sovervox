@@ -310,9 +310,25 @@ class WakeWordService : Service() {
                                 }
                             }
                             if (triggered) {
+                                val wakeAudio = preRoll.snapshot()
                                 preRoll.clear()
                                 val now = System.currentTimeMillis()
                                 if (now - lastTriggerMs > 2_000L) {
+                                    // Optional local speaker verification (TitaNet-Small) so other people's voices don't wake your phone
+                                    val liveCfg = ConfigStore.load(applicationContext)
+                                    if (liveCfg.speakerVerificationEnabled) {
+                                        val verifier = VoxaApp.instance.controller.speakerVerifier
+                                        if (verifier.isEnrolled() && verifier.isModelReady()) {
+                                            val (ok, score) = verifier.verifySamples(wakeAudio)
+                                            if (!ok) {
+                                                _statusDetail.value = "Ignored non-owner voice (${"%.2f".format(score)})"
+                                                activeStream.release()
+                                                stream = null
+                                                vad.reset()
+                                                continue
+                                            }
+                                        }
+                                    }
                                     lastTriggerMs = now
                                     pausedForTurn = true
                                     activeStream.release()
@@ -419,11 +435,16 @@ internal class FloatRingBuffer(capacity: Int) {
     }
 
     fun drain(): FloatArray {
+        val out = snapshot()
+        clear()
+        return out
+    }
+
+    fun snapshot(): FloatArray {
         val out = FloatArray(size)
         for (i in 0 until size) {
             out[i] = buf[(start + i) % buf.size]
         }
-        clear()
         return out
     }
 

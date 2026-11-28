@@ -78,6 +78,20 @@ object ToolDefinitions {
             ),
         )
 
+        put(
+            fn(
+                "draft_email",
+                "Open the user's email app with a pre-filled draft to a contact or email address.",
+                mapOf(
+                    "recipient_name" to prop("string", "Person's name (if email not known, look up via lookup_contact)"),
+                    "to_email" to prop("string", "Recipient email address"),
+                    "subject" to prop("string", "Email subject line"),
+                    "body" to prop("string", "Email body text"),
+                ),
+                listOf("subject", "body"),
+            ),
+        )
+
         // Calendar (Android CalendarContract -> covers DAVx5 Nextcloud + Google Calendars)
         put(
             fn(
@@ -117,6 +131,50 @@ object ToolDefinitions {
                     "start_iso" to prop("string", "Optional search range start ISO date"),
                     "end_iso" to prop("string", "Optional search range end ISO date"),
                 ),
+            ),
+        )
+        put(
+            fn(
+                "update_calendar_event",
+                "Update or reschedule an existing calendar event (title, start/end time, or location).",
+                mapOf(
+                    "event_id" to prop("integer", "Event ID if known"),
+                    "title" to prop("string", "Current title to find the event if event_id is unknown"),
+                    "new_title" to prop("string", "New event title (optional)"),
+                    "new_start_iso" to prop("string", "New start ISO-8601 local date/time (optional)"),
+                    "new_end_iso" to prop("string", "New end ISO-8601 local date/time (optional)"),
+                    "new_location" to prop("string", "New location (optional)"),
+                ),
+            ),
+        )
+
+        // Weather (Open-Meteo, no Google/API key)
+        put(
+            fn(
+                "get_weather",
+                "Get current weather and 3-day forecast using privacy-respecting Open-Meteo. Omit location to use the phone's coarse location.",
+                mapOf("location" to prop("string", "Optional city or place name")),
+            ),
+        )
+
+        // Notes (Joplin Server / Joplin App / Nextcloud Notes / Local On-Device)
+        put(
+            fn(
+                "add_note",
+                "Save a new note to the user's configured notes backend (Joplin by default).",
+                mapOf(
+                    "title" to prop("string", "Short note title"),
+                    "body" to prop("string", "Note content in plain text or Markdown"),
+                    "notebook" to prop("string", "Optional notebook / category name"),
+                ),
+                listOf("title", "body"),
+            ),
+        )
+        put(
+            fn(
+                "search_notes",
+                "Search or list recent notes from the user's configured notes backend (Joplin / Nextcloud Notes / Local).",
+                mapOf("query" to prop("string", "Optional keyword to filter notes; omit for recent notes")),
             ),
         )
 
@@ -192,6 +250,40 @@ object ToolDefinitions {
                 "Control currently playing media on the phone.",
                 mapOf("action" to prop("string", "Playback command", listOf("play_pause", "play", "pause", "next", "previous", "stop"))),
                 listOf("action"),
+            ),
+        )
+        put(
+            fn(
+                "set_dnd",
+                "Turn Android Do Not Disturb on or off.",
+                mapOf("enabled" to prop("boolean", "True to enable Do Not Disturb, false to turn it off")),
+                listOf("enabled"),
+            ),
+        )
+        put(
+            fn(
+                "set_volume",
+                "Set phone volume percentage for a specific audio stream (media, ring, alarm, notification, call).",
+                mapOf(
+                    "stream" to prop("string", "Audio stream", listOf("media", "ring", "alarm", "notification", "call")),
+                    "percent" to prop("integer", "Volume percentage 0-100"),
+                ),
+                listOf("stream", "percent"),
+            ),
+        )
+        put(
+            fn(
+                "open_settings_panel",
+                "Open a phone quick-settings panel (wifi, bluetooth, volume, brightness).",
+                mapOf("panel" to prop("string", "Panel name", listOf("wifi", "bluetooth", "volume", "brightness"))),
+                listOf("panel"),
+            ),
+        )
+        put(
+            fn(
+                "take_photo",
+                "Open the phone camera to take a photo so the user can ask a visual question about what they are looking at.",
+                emptyMap(),
             ),
         )
 

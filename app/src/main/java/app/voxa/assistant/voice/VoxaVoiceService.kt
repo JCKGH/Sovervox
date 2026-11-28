@@ -45,11 +45,14 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
     }
 
     override fun onLaunchVoiceAssistFromKeyguard() {
-        showOverlay(fromKeyguard = true)
+        showOverlay(fromKeyguard = true, autoListen = true)
     }
 
-    fun showOverlay(fromKeyguard: Boolean = false): Boolean = runCatching {
-        val args = Bundle().apply { putBoolean("voxa_keyguard", fromKeyguard) }
+    fun showOverlay(fromKeyguard: Boolean = false, autoListen: Boolean = true): Boolean = runCatching {
+        val args = Bundle().apply {
+            putBoolean("voxa_keyguard", fromKeyguard)
+            putBoolean("voxa_auto_listen", autoListen)
+        }
         showSession(
             args,
             VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT,
@@ -118,8 +121,8 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
         window?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.clearScreenContext()
         controller.refreshVoiceOutputState()
-        // Auto-start listening immediately when triggered as the system assistant
-        if (controller.speech.hasRecordPermission()) {
+        val autoListen = args?.getBoolean("voxa_auto_listen", true) ?: true
+        if (autoListen && controller.speech.hasRecordPermission()) {
             controller.startVoiceTurn()
         }
         controller.setIntentLauncher { intent ->

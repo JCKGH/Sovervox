@@ -123,6 +123,15 @@ data class VoxaConfig(
     val wakeSensitivity: Float = 0.25f,
     val silenceStopMs: Long = 2_000L,
     val offlineFastPathEnabled: Boolean = true,
+    val followUpConversationMode: Boolean = false,
+    val voiceConfirmationEnabled: Boolean = true,
+    val speakerVerificationEnabled: Boolean = false,
+    val allowWritesWhenLocked: Boolean = false,
+    val weatherFahrenheit: Boolean = true,
+    val notesBackend: String = "joplin_server",
+    val joplinServerUrl: String = "",
+    val joplinEmail: String = "",
+    val joplinDefaultNotebook: String = "",
     val homeAssistantUrl: String = "",
     val nextcloudUrl: String = "",
     val nextcloudUsername: String = "",
@@ -141,6 +150,7 @@ object ConfigStore {
     const val SECRET_LLM_KEY = "llm_api_key"
     const val SECRET_HA_TOKEN = "ha_token"
     const val SECRET_NEXTCLOUD_PASS = "nextcloud_app_password"
+    const val SECRET_JOPLIN_PASS = "joplin_password"
 
     private fun file(ctx: Context): File = File(ctx.filesDir, "voxa_config.json")
 
@@ -172,6 +182,15 @@ object ConfigStore {
                 wakeSensitivity = j.optDouble("wakeSensitivity", 0.25).toFloat().coerceIn(0.10f, 0.70f),
                 silenceStopMs = j.optLong("silenceStopMs", 2_000L).coerceIn(1_000L, 4_500L),
                 offlineFastPathEnabled = j.optBoolean("offlineFastPathEnabled", true),
+                followUpConversationMode = j.optBoolean("followUpConversationMode", false),
+                voiceConfirmationEnabled = j.optBoolean("voiceConfirmationEnabled", true),
+                speakerVerificationEnabled = j.optBoolean("speakerVerificationEnabled", false),
+                allowWritesWhenLocked = j.optBoolean("allowWritesWhenLocked", false),
+                weatherFahrenheit = j.optBoolean("weatherFahrenheit", true),
+                notesBackend = j.optString("notesBackend", "joplin_server"),
+                joplinServerUrl = j.optString("joplinServerUrl", ""),
+                joplinEmail = j.optString("joplinEmail", ""),
+                joplinDefaultNotebook = j.optString("joplinDefaultNotebook", ""),
                 homeAssistantUrl = j.optString("homeAssistantUrl", ""),
                 nextcloudUrl = j.optString("nextcloudUrl", ""),
                 nextcloudUsername = j.optString("nextcloudUsername", ""),
@@ -212,6 +231,15 @@ object ConfigStore {
             put("wakeSensitivity", cfg.wakeSensitivity.toDouble())
             put("silenceStopMs", cfg.silenceStopMs)
             put("offlineFastPathEnabled", cfg.offlineFastPathEnabled)
+            put("followUpConversationMode", cfg.followUpConversationMode)
+            put("voiceConfirmationEnabled", cfg.voiceConfirmationEnabled)
+            put("speakerVerificationEnabled", cfg.speakerVerificationEnabled)
+            put("allowWritesWhenLocked", cfg.allowWritesWhenLocked)
+            put("weatherFahrenheit", cfg.weatherFahrenheit)
+            put("notesBackend", cfg.notesBackend)
+            put("joplinServerUrl", cfg.joplinServerUrl.trim().trimEnd('/'))
+            put("joplinEmail", cfg.joplinEmail.trim())
+            put("joplinDefaultNotebook", cfg.joplinDefaultNotebook.trim())
             put("homeAssistantUrl", cfg.homeAssistantUrl.trim().trimEnd('/'))
             put("nextcloudUrl", cfg.nextcloudUrl.trim().trimEnd('/'))
             put("nextcloudUsername", cfg.nextcloudUsername.trim())

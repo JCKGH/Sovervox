@@ -307,7 +307,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
                 debug = false,
                 provider = "cpu",
             )
-            LocalVoiceBundle.STT_PARAKEET_V3 -> error("Not a TTS bundle")
+            LocalVoiceBundle.STT_PARAKEET_V3, LocalVoiceBundle.SPEAKER_TITANET -> error("Not a TTS bundle")
         }
         return OfflineTts(
             null,

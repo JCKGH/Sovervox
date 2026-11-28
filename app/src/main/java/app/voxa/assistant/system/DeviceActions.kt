@@ -281,6 +281,74 @@ object DeviceActions {
         "Sent media command: $action."
     }
 
+    fun setDoNotDisturb(
+        ctx: Context,
+        enabled: Boolean,
+        launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+    ): Result<String> = runCatching {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: error("NotificationManager unavailable.")
+        if (!nm.isNotificationPolicyAccessGranted) {
+            launch(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return@runCatching "Opened Do Not Disturb access settings — grant access to Voxa, then try again."
+        }
+        nm.setInterruptionFilter(
+            if (enabled) android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            else android.app.NotificationManager.INTERRUPTION_FILTER_ALL,
+        )
+        if (enabled) "Do Not Disturb turned on." else "Do Not Disturb turned off."
+    }
+
+    fun setVolume(ctx: Context, streamName: String, percent: Int): Result<String> = runCatching {
+        val am = ctx.getSystemService(AudioManager::class.java) ?: error("AudioManager unavailable.")
+        val stream = when (streamName.lowercase()) {
+            "ring", "ringer" -> AudioManager.STREAM_RING
+            "alarm" -> AudioManager.STREAM_ALARM
+            "notification", "notifications" -> AudioManager.STREAM_NOTIFICATION
+            "call", "voice" -> AudioManager.STREAM_VOICE_CALL
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+        val clampedPct = percent.coerceIn(0, 100)
+        val level = ((clampedPct / 100f) * max).toInt().coerceIn(0, max)
+        am.setStreamVolume(stream, level, AudioManager.FLAG_SHOW_UI)
+        "Set ${streamName.lowercase()} volume to $clampedPct%."
+    }
+
+    fun openSystemPanel(
+        ctx: Context,
+        panel: String,
+        launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+    ): Result<String> = runCatching {
+        val action = when (panel.lowercase()) {
+            "wifi", "internet" -> android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+            "bluetooth" -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS
+            "volume", "sound" -> android.provider.Settings.Panel.ACTION_VOLUME
+            "brightness", "display" -> android.provider.Settings.ACTION_DISPLAY_SETTINGS
+            else -> android.provider.Settings.ACTION_SETTINGS
+        }
+        launch(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        "Opened $panel settings."
+    }
+
+    fun draftEmail(
+        ctx: Context,
+        toEmail: String,
+        subject: String?,
+        body: String?,
+        launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+    ): Result<String> = runCatching {
+        val email = toEmail.trim()
+        require(email.contains("@")) { "Invalid email address: $toEmail" }
+        val uri = Uri.parse("mailto:${Uri.encode(email)}")
+        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+            if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject.trim())
+            if (!body.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, body.trim())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        launch(intent)
+        "Opened email draft to $email."
+    }
+
     fun coarseLocation(ctx: Context): Pair<Double, Double>? {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             return null

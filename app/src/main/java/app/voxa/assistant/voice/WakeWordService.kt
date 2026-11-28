@@ -50,7 +50,7 @@ class WakeWordService : Service() {
         private const val SAMPLE_RATE = 16_000
         private const val CHUNK_SAMPLES = 512 // 32 ms (matches Silero VAD window)
         private const val PRE_ROLL_SAMPLES = SAMPLE_RATE // 1 second pre-roll
-        private const val HANGOVER_SAMPLES = SAMPLE_RATE // 1 second hangover after speech
+        private const val HANGOVER_SAMPLES = SAMPLE_RATE * 3 / 2 // 1.5 second hangover after speech
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -147,12 +147,27 @@ class WakeWordService : Service() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val cfg = ConfigStore.load(applicationContext)
         val phrase = cfg.wakePhrase.ifBlank { "Hey Voxa" }
+        // Rare / multi-token phrases (like "Hey Graphene") need a small extra boost so the zipformer
+        // beam doesn't prune their subword sequence before completion.
+        val tokenCount = runCatching {
+            val bpe = assets.open("kws/bpe.model").use { it.readBytes() }
+            WakePhraseEncoder.encodeTokens(WakePhraseEncoder.parseBpeModel(bpe), phrase).size
+        }.getOrDefault(4)
+        val effectiveBoost = when {
+            tokenCount >= 8 -> 2.4f
+            tokenCount >= 6 -> 2.0f
+            else -> 1.6f
+        }
+        val effectiveThreshold = when {
+            tokenCount >= 7 -> (cfg.wakeSensitivity - 0.05f).coerceAtLeast(0.10f)
+            else -> cfg.wakeSensitivity
+        }
         val keywordLines = runCatching {
             WakePhraseEncoder.buildKeywordLines(
                 assets = assets,
                 rawPhrases = phrase,
-                boost = 1.6f,
-                threshold = cfg.wakeSensitivity,
+                boost = effectiveBoost,
+                threshold = effectiveThreshold,
             )
         }.onFailure { err ->
             _lastError.value = "Wake phrase encoding error: ${err.message}"
@@ -208,11 +223,15 @@ class WakeWordService : Service() {
             )
 
             val preRoll = FloatRingBuffer(PRE_ROLL_SAMPLES)
+            // Keep a dedicated 2.5s continuous audio buffer so TitaNet-Small speaker verification
+            // always receives the FULL spoken wake phrase (never drained by KWS startup).
+            val verifyBuffer = FloatRingBuffer(SAMPLE_RATE * 5 / 2)
             val shortBuf = ShortArray(CHUNK_SAMPLES)
             val floatBuf = FloatArray(CHUNK_SAMPLES)
             var seen = 0L
             var lastSpeech = Long.MIN_VALUE / 2
             var lastTriggerMs = 0L
+            var silencedSinceMs = 0L
 
             while (!stopFlag) {
                 if (pausedForTurn) {
@@ -220,6 +239,7 @@ class WakeWordService : Service() {
                     stream = null
                     vad.reset()
                     preRoll.clear()
+                    verifyBuffer.clear()
                     _statusDetail.value = "Paused during active turn"
                     Thread.sleep(80)
                     continue
@@ -273,11 +293,19 @@ class WakeWordService : Service() {
                         if (n <= 0) continue
 
                         val silenced = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
-                        if (silenced && !silencedLogged) {
-                            silencedLogged = true
-                            _statusDetail.value = "Mic silenced by Android (check Default Assistant & battery)"
-                        } else if (!silenced && silencedLogged) {
+                        if (silenced) {
+                            if (!silencedLogged) {
+                                silencedLogged = true
+                                silencedSinceMs = System.currentTimeMillis()
+                                _statusDetail.value = "Mic silenced by Android — auto-recovering…"
+                            } else if (System.currentTimeMillis() - silencedSinceMs > 3_000L) {
+                                // Reopen AudioRecord so lock-screen / post-call mic silencing recovers automatically
+                                silencedSinceMs = System.currentTimeMillis()
+                                break
+                            }
+                        } else if (silencedLogged) {
                             silencedLogged = false
+                            silencedSinceMs = 0L
                             _statusDetail.value = "Listening for \"$phrase\""
                         }
 
@@ -289,6 +317,7 @@ class WakeWordService : Service() {
                         val speech = vad.isSpeechDetected()
                         while (!vad.empty()) vad.pop()
                         preRoll.push(chunk)
+                        verifyBuffer.push(chunk)
                         if (speech) lastSpeech = seen
 
                         if (speech && stream == null) {
@@ -310,8 +339,9 @@ class WakeWordService : Service() {
                                 }
                             }
                             if (triggered) {
-                                val wakeAudio = preRoll.snapshot()
+                                val wakeAudio = verifyBuffer.snapshot()
                                 preRoll.clear()
+                                verifyBuffer.clear()
                                 val now = System.currentTimeMillis()
                                 if (now - lastTriggerMs > 2_000L) {
                                     // Optional local speaker verification (TitaNet-Small) so other people's voices don't wake your phone
@@ -321,12 +351,13 @@ class WakeWordService : Service() {
                                         if (verifier.isEnrolled() && verifier.isModelReady()) {
                                             val (ok, score) = verifier.verifySamples(wakeAudio)
                                             if (!ok) {
-                                                _statusDetail.value = "Ignored non-owner voice (${"%.2f".format(score)})"
+                                                _statusDetail.value = "Ignored non-owner voice (score ${"%.2f".format(score)})"
                                                 activeStream.release()
                                                 stream = null
                                                 vad.reset()
                                                 continue
                                             }
+                                            _statusDetail.value = "Owner verified (${"%.2f".format(score)})"
                                         }
                                     }
                                     lastTriggerMs = now
@@ -362,10 +393,23 @@ class WakeWordService : Service() {
     }
 
     private fun onWakeDetected() {
+        // Wake the screen briefly on lock screen so the overlay actually displays immediately
+        runCatching {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            @Suppress("DEPRECATION")
+            val wl = pm?.newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "voxa:wake_screen",
+            )
+            wl?.acquire(6_000L)
+        }
+        val locked = runCatching {
+            getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+        }.getOrDefault(false)
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         mainHandler.post {
             val svc = VoxaVoiceInteractionService.instance
-            if (svc != null && svc.showOverlay(fromKeyguard = false)) {
+            if (svc != null && svc.showOverlay(fromKeyguard = locked, autoListen = true)) {
                 return@post
             }
             // Fallback when Voxa is not yet bound as the system Default Digital Assistant

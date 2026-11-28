@@ -24,6 +24,17 @@ class NotesAndWeatherTest {
     }
 
     @Test
+    fun joplinE2eeStringV1EncryptsAndDecryptsRoundTrip() {
+        val mkId = "0123456789abcdef0123456789abcdef"
+        val mkPlainHex = "a1b2c3d4".repeat(64)
+        val noteRaw = "Secret Plan\n\nBuy oat milk & café beans\n\nid: $mkId\ntype_: 1\n"
+        val encrypted = JoplinE2ee.encryptStringV1(noteRaw, mkId, mkPlainHex)
+        assertTrue(encrypted.startsWith("JED010000220a$mkId"))
+        val decrypted = JoplinE2ee.decryptString(encrypted, mkPlainHex)
+        assertEquals(noteRaw, decrypted)
+    }
+
+    @Test
     fun weatherFormatterParsesOpenMeteoResponse() {
         val client = WeatherClient(OpenAiClient.defaultHttpClient())
         val sample = """

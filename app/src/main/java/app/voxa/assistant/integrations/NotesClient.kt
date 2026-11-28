@@ -49,12 +49,28 @@ class NotesClient(
         private val ISO_UTC = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
     }
 
-    // ---- Joplin Server ----
+    // ---- Joplin Server (Plaintext + End-to-End Encrypted JED01 StringV1) ----
 
-    fun testJoplinServer(baseUrl: String, email: String, password: String): Result<String> = runCatching {
+    fun testJoplinServer(
+        baseUrl: String,
+        email: String,
+        password: String,
+        masterPassword: String? = null,
+    ): Result<String> = runCatching {
         val sessionId = joplinLogin(baseUrl, email, password)
+        val infoJson = joplinGetItemContent(baseUrl, sessionId, "info.json")
+        val mkRecord = infoJson?.let { JoplinE2ee.parseActiveMasterKey(it) }
         val folders = joplinListFolders(baseUrl, sessionId)
-        "Connected to Joplin Server (${folders.size} item(s) visible in sync root)."
+        if (mkRecord != null) {
+            if (!masterPassword.isNullOrBlank()) {
+                JoplinE2ee.decryptMasterKey(mkRecord, masterPassword)
+                "Connected to Joplin Server with E2EE unlocked (method ${mkRecord.encryptionMethod}; ${folders.size} sync item(s)). Encrypted read & write ready."
+            } else {
+                "Connected to Joplin Server (${folders.size} item(s)), E2EE detected (master key ${mkRecord.id.take(8)}…). Enter your Joplin E2EE Master Password below to enable encrypted read & write."
+            }
+        } else {
+            "Connected to Joplin Server (${folders.size} item(s), plaintext sync)."
+        }
     }
 
     fun addJoplinNote(
@@ -64,26 +80,46 @@ class NotesClient(
         title: String,
         body: String,
         notebookName: String? = null,
+        masterPassword: String? = null,
     ): Result<String> = runCatching {
         val sessionId = joplinLogin(baseUrl, email, password)
+        val infoJson = joplinGetItemContent(baseUrl, sessionId, "info.json")
+        val mkRecord = infoJson?.let { JoplinE2ee.parseActiveMasterKey(it) }
+        val decryptedMasterKey = if (mkRecord != null) {
+            require(!masterPassword.isNullOrBlank()) {
+                "Your Joplin server uses End-to-End Encryption. Add your Joplin E2EE Master Password in Settings (Notes) so Voxa can encrypt notes before uploading."
+            }
+            JoplinE2ee.decryptMasterKey(mkRecord, masterPassword)
+        } else {
+            null
+        }
+
         val parentId = if (!notebookName.isNullOrBlank()) {
-            joplinFindFolderId(baseUrl, sessionId, notebookName) ?: ""
+            joplinFindFolderId(baseUrl, sessionId, notebookName, decryptedMasterKey)
+                ?: joplinFindFirstFolderId(baseUrl, sessionId) ?: ""
         } else {
             joplinFindFirstFolderId(baseUrl, sessionId) ?: ""
         }
         val noteId = UUID.randomUUID().toString().replace("-", "").lowercase()
         val nowIso = ISO_UTC.format(Instant.now())
-        val raw = buildJoplinNotePayload(noteId, title.trim(), body.trim(), parentId, nowIso)
+        val plainRaw = buildJoplinNotePayload(noteId, title.trim(), body.trim(), parentId, nowIso)
+        val uploadPayload = if (mkRecord != null && decryptedMasterKey != null) {
+            val cipherText = JoplinE2ee.encryptStringV1(plainRaw, mkRecord.id, decryptedMasterKey)
+            buildEncryptedJoplinNoteEnvelope(noteId, parentId, nowIso, cipherText)
+        } else {
+            plainRaw
+        }
         val url = "${baseUrl.trim().trimEnd('/')}/api/items/root:/$noteId.md:/content"
         val req = Request.Builder()
             .url(url)
-            .put(raw.toByteArray(Charsets.UTF_8).toRequestBody(OCTET_MEDIA))
+            .put(uploadPayload.toByteArray(Charsets.UTF_8).toRequestBody(OCTET_MEDIA))
             .header("X-API-AUTH", sessionId)
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("Joplin Server PUT failed: HTTP ${resp.code}")
         }
-        "Saved note '${title.trim()}' to Joplin Server (syncs to your Joplin apps)."
+        val encTag = if (mkRecord != null) " (E2EE encrypted)" else ""
+        "Saved note '${title.trim()}' to Joplin Server$encTag."
     }
 
     fun searchJoplinNotes(
@@ -92,14 +128,22 @@ class NotesClient(
         password: String,
         query: String?,
         limit: Int = 10,
+        masterPassword: String? = null,
     ): Result<List<NoteItem>> = runCatching {
         val sessionId = joplinLogin(baseUrl, email, password)
+        val infoJson = joplinGetItemContent(baseUrl, sessionId, "info.json")
+        val mkRecord = infoJson?.let { JoplinE2ee.parseActiveMasterKey(it) }
+        val decryptedMasterKey = if (mkRecord != null && !masterPassword.isNullOrBlank()) {
+            runCatching { JoplinE2ee.decryptMasterKey(mkRecord, masterPassword) }.getOrNull()
+        } else {
+            null
+        }
         val items = joplinListRootMdItems(baseUrl, sessionId, maxItems = 60)
         val q = query?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val results = mutableListOf<NoteItem>()
         for (name in items) {
             val content = joplinGetItemContent(baseUrl, sessionId, name) ?: continue
-            val parsed = parseJoplinNote(content) ?: continue
+            val parsed = parseJoplinNote(content, decryptedMasterKey) ?: continue
             if (parsed.second == "encryption_applied") continue
             if (q == null || parsed.first.lowercase().contains(q) || parsed.second.lowercase().contains(q)) {
                 results += NoteItem(name.removeSuffix(".md"), parsed.first, parsed.second.take(400), "Joplin")
@@ -166,15 +210,20 @@ class NotesClient(
         }.getOrNull()
     }
 
-    private fun joplinFindFolderId(baseUrl: String, sessionId: String, notebookName: String): String? {
+    private fun joplinFindFolderId(
+        baseUrl: String,
+        sessionId: String,
+        notebookName: String,
+        decryptedMasterKey: String? = null,
+    ): String? {
         val q = notebookName.trim().lowercase()
         for (name in joplinListRootMdItems(baseUrl, sessionId, maxItems = 80)) {
             val raw = joplinGetItemContent(baseUrl, sessionId, name) ?: continue
-            if (raw.contains("type_: 2")) {
-                val title = raw.lineSequence().firstOrNull()?.trim().orEmpty()
-                if (title.lowercase() == q || title.lowercase().contains(q)) {
-                    return name.removeSuffix(".md")
-                }
+            if (!raw.contains("type_: 2")) continue
+            val decoded = decryptIfNeeded(raw, decryptedMasterKey) ?: raw
+            val title = decoded.lineSequence().firstOrNull()?.trim().orEmpty()
+            if (title.lowercase() == q || title.lowercase().contains(q)) {
+                return name.removeSuffix(".md")
             }
         }
         return null
@@ -188,6 +237,36 @@ class NotesClient(
             }
         }
         return null
+    }
+
+    private fun decryptIfNeeded(raw: String, decryptedMasterKey: String?): String? {
+        val lines = raw.replace("\r\n", "\n").lines()
+        val metaStart = lines.indexOfLast { it.startsWith("id: ") }
+        if (metaStart < 0) return null
+        val meta = lines.subList(metaStart, lines.size)
+        if (meta.none { it.trim() == "encryption_applied: 1" }) return raw
+        if (decryptedMasterKey.isNullOrBlank()) return null
+        val ctLine = meta.firstOrNull { it.startsWith("encryption_cipher_text:") } ?: return null
+        val ct = ctLine.substringAfter("encryption_cipher_text:").trim()
+        if (ct.isBlank()) return null
+        return runCatching { JoplinE2ee.decryptString(ct, decryptedMasterKey) }.getOrNull()
+    }
+
+    internal fun buildEncryptedJoplinNoteEnvelope(
+        id: String,
+        parentId: String,
+        nowIso: String,
+        cipherText: String,
+    ): String = buildString {
+        append("\n\n")
+        append("id: $id\n")
+        append("parent_id: $parentId\n")
+        append("updated_time: $nowIso\n")
+        append("encryption_cipher_text: $cipherText\n")
+        append("encryption_applied: 1\n")
+        append("is_shared: 0\n")
+        append("share_id: \n")
+        append("type_: 1\n")
     }
 
     internal fun buildJoplinNotePayload(
@@ -231,8 +310,9 @@ class NotesClient(
         append("type_: 1\n")
     }
 
-    internal fun parseJoplinNote(raw: String): Pair<String, String>? {
-        val lines = raw.replace("\r\n", "\n").lines()
+    internal fun parseJoplinNote(raw: String, decryptedMasterKey: String? = null): Pair<String, String>? {
+        val normalized = raw.replace("\r\n", "\n")
+        val lines = normalized.lines()
         if (lines.isEmpty()) return null
         val metaStart = lines.indexOfLast { it.startsWith("id: ") }
         if (metaStart < 0) return null
@@ -240,7 +320,12 @@ class NotesClient(
         val isNote = metaLines.any { it.trim() == "type_: 1" }
         if (!isNote) return null
         if (metaLines.any { it.trim() == "encryption_applied: 1" }) {
-            return lines.first().trim() to "encryption_applied"
+            val decrypted = decryptIfNeeded(normalized, decryptedMasterKey)
+            return if (decrypted != null) {
+                parseJoplinNote(decrypted, null)
+            } else {
+                lines.first().trim() to "encryption_applied"
+            }
         }
         val title = lines.first().trim()
         val body = if (metaStart > 1) lines.subList(1, metaStart).joinToString("\n").trim() else ""

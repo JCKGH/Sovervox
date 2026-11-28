@@ -163,6 +163,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     var haTokenInput by remember { mutableStateOf("") }
     var ncPassInput by remember { mutableStateOf("") }
     var joplinPassInput by remember { mutableStateOf("") }
+    var joplinE2eePassInput by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf<String?>(null) }
     var llmTestStatus by remember { mutableStateOf<String?>(null) }
     var llmTestOk by remember { mutableStateOf<Boolean?>(null) }
@@ -188,6 +189,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     val hasHaToken = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_HA_TOKEN) }
     val hasNcPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS) }
     val hasJoplinPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_JOPLIN_PASS) }
+    val hasJoplinE2eePass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_JOPLIN_E2EE_PASS) }
     val isDefaultAssistantBound = VoxaVoiceInteractionService.instance != null
 
     val permsLauncher = rememberLauncherForActivityResult(
@@ -214,6 +216,10 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         if (joplinPassInput.isNotBlank()) {
             SecretStore.save(ctx, ConfigStore.SECRET_JOPLIN_PASS, joplinPassInput.trim())
             joplinPassInput = ""
+        }
+        if (joplinE2eePassInput.isNotBlank()) {
+            SecretStore.save(ctx, ConfigStore.SECRET_JOPLIN_E2EE_PASS, joplinE2eePassInput.trim())
+            joplinE2eePassInput = ""
         }
         if (cfg.wakeWordEnabled) {
             WakeWordService.start(ctx)
@@ -541,19 +547,25 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                     }
                     voiceprintStatus = "Listening — say your wake phrase clearly (2-3s)…"
                     scope.launch(Dispatchers.IO) {
-                        val wav = VoxaApp.instance.controller.speech.recordUntilSilence(maxDurationMs = 4_500L, silenceStopMs = 1_200L)
-                        val msg = if (wav == null) {
-                            "No audio captured — check mic permission."
-                        } else {
-                            verifier.enrollFromWav(wav).fold(
-                                onSuccess = { n ->
-                                    voiceprintEnrolled = true
-                                    "Voiceprint sample #$n saved securely in Keystore (2-3 samples recommended)."
-                                },
-                                onFailure = { "Enrollment failed: ${it.message}" },
-                            )
+                        WakeWordService.pauseForActiveTurn()
+                        try {
+                            if (WakeWordService.running.value) Thread.sleep(150)
+                            val wav = VoxaApp.instance.controller.speech.recordUntilSilence(maxDurationMs = 4_500L, silenceStopMs = 1_200L)
+                            val msg = if (wav == null) {
+                                "No audio captured — check mic permission."
+                            } else {
+                                verifier.enrollFromWav(wav).fold(
+                                    onSuccess = { n ->
+                                        voiceprintEnrolled = true
+                                        "Voiceprint sample #$n saved securely in Keystore (2-3 samples recommended)."
+                                    },
+                                    onFailure = { "Enrollment failed: ${it.message}" },
+                                )
+                            }
+                            withContext(Dispatchers.Main) { voiceprintStatus = msg }
+                        } finally {
+                            WakeWordService.resumeAfterTurn()
                         }
-                        withContext(Dispatchers.Main) { voiceprintStatus = msg }
                     }
                 },
                 modifier = Modifier.weight(1f),
@@ -818,7 +830,20 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             OutlinedTextField(
                 value = joplinPassInput,
                 onValueChange = { joplinPassInput = it },
-                label = { Text(if (hasJoplinPass) "Joplin Password (saved — paste to replace)" else "Joplin Password") },
+                label = { Text(if (hasJoplinPass) "Joplin Account Password (saved — paste to replace)" else "Joplin Account Password") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = joplinE2eePassInput,
+                onValueChange = { joplinE2eePassInput = it },
+                label = {
+                    Text(
+                        if (hasJoplinE2eePass) "Joplin E2EE Master Password (saved — paste to replace)"
+                        else "Joplin E2EE Master Password (for encrypted read & write)",
+                    )
+                },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -834,11 +859,17 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 onClick = {
                     persist()
                     notesTestOk = null
-                    notesTestStatus = "Testing Joplin Server…"
+                    notesTestStatus = "Testing Joplin Server & E2EE…"
                     scope.launch {
                         val pass = SecretStore.read(ctx, ConfigStore.SECRET_JOPLIN_PASS).orEmpty()
+                        val e2eePass = SecretStore.read(ctx, ConfigStore.SECRET_JOPLIN_E2EE_PASS)
                         val res = withContext(Dispatchers.IO) {
-                            NotesClient(OpenAiClient.defaultHttpClient()).testJoplinServer(cfg.joplinServerUrl, cfg.joplinEmail, pass)
+                            NotesClient(OpenAiClient.defaultHttpClient()).testJoplinServer(
+                                cfg.joplinServerUrl,
+                                cfg.joplinEmail,
+                                pass,
+                                e2eePass,
+                            )
                         }
                         res.fold(
                             onSuccess = {
@@ -853,10 +884,10 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Test Joplin Server") }
+            ) { Text("Test Joplin Server & E2EE") }
             notesTestStatus?.let { InlineTestBanner(text = it, ok = notesTestOk) }
             Text(
-                "Note: If your Joplin sync uses End-to-End Encryption (E2EE), switch Notes Backend to 'Joplin Android App (Share)' so notes are encrypted locally by the Joplin app.",
+                "With your Joplin E2EE Master Password saved in Android Keystore, Voxa decrypts and encrypts notes locally (AES-256-GCM JED01/StringV1) so your notes remain end-to-end encrypted on your server.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

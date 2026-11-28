@@ -53,15 +53,33 @@ class SpeakerVerifier(private val ctx: Context) {
     }
 
     /**
-     * Returns true if the audio matches the enrolled owner voiceprint above [threshold] (default 0.55),
-     * or if speaker verification isn't enrolled/ready.
+     * Returns true if the audio matches the enrolled owner voiceprint above [threshold] (default 0.36
+     * for short ~1-2s wake phrases, calibrated for TitaNet-Small), or if speaker verification isn't
+     * enrolled/ready. Uses both centroid (mean) and per-sample max cosine similarity.
      */
-    fun verifySamples(samples: FloatArray, threshold: Float = 0.55f): Pair<Boolean, Float> {
+    fun verifySamples(samples: FloatArray, threshold: Float = 0.36f): Pair<Boolean, Float> {
         val stored = loadStoredEmbeddings()
         if (stored.isEmpty() || !isModelReady()) return true to 1f
         val probe = extractEmbedding(samples) ?: return false to 0f
-        val best = stored.maxOf { cosineSimilarity(it, probe) }
-        return (best >= threshold) to best
+        val bestSingle = stored.maxOf { cosineSimilarity(it, probe) }
+        val centroid = averageNormalized(stored)
+        val simCentroid = if (centroid != null) cosineSimilarity(centroid, probe) else bestSingle
+        val score = maxOf(bestSingle, simCentroid)
+        return (score >= threshold) to score
+    }
+
+    private fun averageNormalized(vecs: List<FloatArray>): FloatArray? {
+        if (vecs.isEmpty()) return null
+        val dim = vecs[0].size
+        if (dim == 0 || vecs.any { it.size != dim }) return null
+        val out = FloatArray(dim)
+        for (v in vecs) {
+            val n = sqrt(v.sumOf { it.toDouble() * it.toDouble() }).toFloat().coerceAtLeast(1e-6f)
+            for (i in 0 until dim) out[i] += v[i] / n
+        }
+        val norm = sqrt(out.sumOf { it.toDouble() * it.toDouble() }).toFloat().coerceAtLeast(1e-6f)
+        for (i in 0 until dim) out[i] /= norm
+        return out
     }
 
     fun release() {

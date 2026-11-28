@@ -106,12 +106,17 @@ fun AssistantOverlaySheet(
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null || ui.pendingUnlock != null
+    LaunchedEffect(isActive) {
+        // Every time the assistant finishes speaking/listening/thinking, reset the 30s idle countdown
+        lastInteractionMs = System.currentTimeMillis()
+    }
     LaunchedEffect(isActive, ui.messages.size, lastInteractionMs) {
         if (isActive) return@LaunchedEffect
         val remaining = 30_000L - (System.currentTimeMillis() - lastInteractionMs)
         if (remaining > 0L) delay(remaining)
         val latest = controller.state.value
-        val stillIdle = !latest.busy && !latest.listening && !latest.speaking && latest.pendingConfirmation == null
+        val stillIdle = !latest.busy && !latest.listening && !latest.speaking &&
+            latest.pendingConfirmation == null && latest.pendingUnlock == null
         if (stillIdle && System.currentTimeMillis() - lastInteractionMs >= 29_500L) {
             onDismiss()
         }

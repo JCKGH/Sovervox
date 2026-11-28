@@ -151,6 +151,7 @@ object ConfigStore {
     const val SECRET_HA_TOKEN = "ha_token"
     const val SECRET_NEXTCLOUD_PASS = "nextcloud_app_password"
     const val SECRET_JOPLIN_PASS = "joplin_password"
+    const val SECRET_JOPLIN_E2EE_PASS = "joplin_e2ee_master_password"
 
     private fun file(ctx: Context): File = File(ctx.filesDir, "voxa_config.json")
 

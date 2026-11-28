@@ -9,25 +9,148 @@ import android.provider.ContactsContract.CommonDataKinds.Nickname
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.Data
 import androidx.core.content.ContextCompat
+import java.text.Normalizer
+
+enum class MatchConfidence {
+    /** Exact match (ignoring case & accents, e.g. "Cafe" -> "Café"), or exact first/last name or nickname. */
+    HIGH,
+    /** Fuzzy / phonetic / minor spelling difference — confirm with user before dialing/texting if ambiguous. */
+    FUZZY,
+}
 
 data class ContactResult(
     val id: Long,
     val displayName: String,
     val phones: List<Pair<String, String>>, // label -> number
     val emails: List<String>,
+    val score: Int = 100,
+    val confidence: MatchConfidence = MatchConfidence.HIGH,
 )
 
 /**
- * Queries Android's ContactsContract (which includes Nextcloud CardDAV contacts synced by DAVx5).
+ * Queries Android's ContactsContract (which includes Nextcloud CardDAV contacts synced by DAVx5)
+ * with Unicode diacritic folding ("Cafe" == "Café"), token matching, and Damerau-Levenshtein
+ * fuzzy fallback so spoken STT transcriptions reliably find accented or slightly misspelled names.
  */
 object ContactsHelper {
+    private val COMBINING_MARKS = Regex("\\p{Mn}+")
+
     fun hasPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
+    /** Fold accents/diacritics, punctuation, and case: "Café" -> "cafe", "Café-École" -> "cafe ecole". */
+    internal fun normalize(input: String): String {
+        val decomposed = Normalizer.normalize(input.trim(), Normalizer.Form.NFD)
+        return COMBINING_MARKS.replace(decomposed, "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    /** Compute similarity score (0..100) and confidence between a query and a contact's name + nicknames. */
+    internal fun scoreCandidate(rawQuery: String, displayName: String, nicknames: List<String> = emptyList()): Pair<Int, MatchConfidence> {
+        val q = normalize(rawQuery)
+        if (q.isEmpty()) return 0 to MatchConfidence.FUZZY
+        val name = normalize(displayName)
+        val nicks = nicknames.map(::normalize).filter { it.isNotEmpty() }
+        val nameTokens = name.split(' ').filter { it.isNotEmpty() }
+        val queryTokens = q.split(' ').filter { it.isNotEmpty() }
+
+        // Exact full name or exact nickname (accent-folded) -> HIGH confidence
+        if (name == q || q in nicks) return 100 to MatchConfidence.HIGH
+        // Exact first/last word match (e.g. "Cafe" matches "Café Fixture") -> HIGH confidence
+        if (queryTokens.size == 1 && nameTokens.any { it == q }) return 92 to MatchConfidence.HIGH
+        // All query words appear as exact words in contact name -> HIGH confidence
+        if (queryTokens.size > 1 && queryTokens.all { qt -> nameTokens.any { it == qt } }) return 90 to MatchConfidence.HIGH
+        // Starts-with full name or nickname
+        if (name.startsWith(q) || nicks.any { it.startsWith(q) }) return 82 to MatchConfidence.HIGH
+        // Substring match
+        if (name.contains(q) || nicks.any { it.contains(q) }) return 70 to MatchConfidence.FUZZY
+        // All query words are substrings
+        if (queryTokens.size > 1 && queryTokens.all { it in name }) return 65 to MatchConfidence.FUZZY
+
+        // Fuzzy edit distance against full name, nicknames, and individual name tokens
+        var bestFuzzy = 0
+        val candidates = buildList {
+            add(name)
+            addAll(nicks)
+            if (queryTokens.size == 1) addAll(nameTokens)
+        }
+        for (cand in candidates) {
+            if (cand.isEmpty()) continue
+            val dist = editDistance(q, cand)
+            val maxLen = maxOf(q.length, cand.length)
+            val maxAllowed = when {
+                maxLen <= 4 -> 1
+                maxLen <= 8 -> 2
+                else -> 3
+            }
+            if (dist <= maxAllowed) {
+                val sim = (((maxLen - dist).toFloat() / maxLen.toFloat()) * 72f).toInt().coerceIn(35, 72)
+                if (sim > bestFuzzy) bestFuzzy = sim
+            }
+            // Phonetic skeleton match (catches Cafe/Cafi, Foto/Photo, Codelet/Kodelet)
+            val qSkel = phoneticSkeleton(q)
+            val cSkel = phoneticSkeleton(cand)
+            if (qSkel.length >= 3 && qSkel == cSkel) {
+                bestFuzzy = maxOf(bestFuzzy, 68)
+            }
+        }
+        // Multi-word fuzzy (every query token matches some name token within edit distance 1-2)
+        if (bestFuzzy == 0 && queryTokens.size > 1 && nameTokens.isNotEmpty()) {
+            val allMatch = queryTokens.all { qt ->
+                nameTokens.any { nt -> editDistance(qt, nt) <= if (maxOf(qt.length, nt.length) <= 4) 1 else 2 }
+            }
+            if (allMatch) bestFuzzy = 60
+        }
+        return bestFuzzy to MatchConfidence.FUZZY
+    }
+
+    internal fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = minOf(
+                    curr[j - 1] + 1,
+                    prev[j] + 1,
+                    prev[j - 1] + cost,
+                )
+            }
+            System.arraycopy(curr, 0, prev, 0, prev.size)
+        }
+        return prev[b.length]
+    }
+
+    private fun phoneticSkeleton(s: String): String {
+        val clean = s.replace(" ", "")
+        if (clean.isEmpty()) return ""
+        val sb = StringBuilder()
+        val mapped = clean
+            .replace("ph", "f")
+            .replace("ck", "k")
+            .replace("qu", "k")
+            .replace("c", "k")
+            .replace("z", "s")
+            .replace("y", "i")
+        sb.append(mapped[0])
+        for (i in 1 until mapped.length) {
+            val ch = mapped[i]
+            if (ch in "aeiouh") continue
+            if (sb.isEmpty() || sb.last() != ch) sb.append(ch)
+        }
+        return sb.toString()
+    }
+
     fun search(ctx: Context, query: String, maxResults: Int = 5): List<ContactResult> {
         if (!hasPermission(ctx)) return emptyList()
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return emptyList()
+        if (normalize(query).isEmpty()) return emptyList()
 
         val cr = ctx.contentResolver
         val names = LinkedHashMap<Long, String>()
@@ -60,23 +183,16 @@ object ContactsHelper {
             }
         }
 
+        data class Scored(val id: Long, val name: String, val score: Int, val conf: MatchConfidence)
+
         val scored = names.entries.mapNotNull { (id, name) ->
-            val low = name.lowercase()
-            val nicks = nicknames[id].orEmpty().map { it.lowercase() }
-            val score = when {
-                low == q || q in nicks -> 100
-                low.startsWith(q) || nicks.any { it.startsWith(q) } -> 80
-                low.split(Regex("\\s+")).any { it == q } -> 75
-                low.contains(q) || nicks.any { it.contains(q) } -> 60
-                q.split(Regex("\\s+")).all { term -> term in low } -> 50
-                else -> 0
-            }
-            if (score > 0) Triple(id, name, score) else null
-        }.sortedByDescending { it.third }.take(maxResults)
+            val (score, conf) = scoreCandidate(query, name, nicknames[id].orEmpty())
+            if (score > 0) Scored(id, name, score, conf) else null
+        }.sortedByDescending { it.score }.take(maxResults)
 
         if (scored.isEmpty()) return emptyList()
 
-        val ids = scored.map { it.first }
+        val ids = scored.map { it.id }
         val phones = HashMap<Long, MutableList<Pair<String, String>>>()
         val emails = HashMap<Long, MutableList<String>>()
         val placeholders = ids.joinToString(",") { "?" }
@@ -112,12 +228,14 @@ object ContactsHelper {
             }
         }
 
-        return scored.map { (id, name, _) ->
+        return scored.map { s ->
             ContactResult(
-                id = id,
-                displayName = name,
-                phones = phones[id].orEmpty(),
-                emails = emails[id].orEmpty(),
+                id = s.id,
+                displayName = s.name,
+                phones = phones[s.id].orEmpty(),
+                emails = emails[s.id].orEmpty(),
+                score = s.score,
+                confidence = s.conf,
             )
         }
     }

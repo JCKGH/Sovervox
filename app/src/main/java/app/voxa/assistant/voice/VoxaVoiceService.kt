@@ -32,6 +32,11 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         instance = this
+        // Ensure wake-word service starts automatically whenever Android binds Voxa as Default Assistant
+        val cfg = app.voxa.assistant.config.ConfigStore.load(applicationContext)
+        if (cfg.wakeWordEnabled && !WakeWordService.running.value) {
+            WakeWordService.start(applicationContext)
+        }
     }
 
     override fun onShutdown() {

@@ -39,4 +39,10 @@ class WakePhraseEncoderTest {
         val clean = LocalSherpaSpeech.sanitizeForEspeak("**Done!** Check https://example.com\n\tnow.")
         assertEquals("Done! Check now.", clean)
     }
+
+    @Test
+    fun ttsStreamCallbackDeclaresExactJniInvokeSignature() {
+        val method = TtsStreamCallback::class.java.getMethod("invoke", FloatArray::class.java)
+        assertEquals(Int::class.javaObjectType, method.returnType)
+    }
 }

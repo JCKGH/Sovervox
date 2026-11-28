@@ -27,6 +27,15 @@ sealed class LlmTurnResult {
     data class Error(val message: String) : LlmTurnResult()
 }
 
+data class ModelCatalog(
+    val chatModels: List<String>,
+    val visionModels: List<String>,
+    val sttModels: List<String>,
+    val ttsModels: List<String>,
+    val ttsVoicesByModel: Map<String, List<String>>,
+    val allIds: List<String>,
+)
+
 /**
  * OpenAI-compatible Chat Completions client.
  * Works directly with Venice AI, OmniRoute, Ollama/vLLM/MLX on the tailnet, or any OpenAI-compatible server.
@@ -181,9 +190,18 @@ class OpenAiClient(
         }
     }
 
-    fun fetchModels(baseUrl: String, apiKey: String?): Result<List<String>> {
+    fun fetchModels(baseUrl: String, apiKey: String?): Result<List<String>> =
+        fetchModelCatalog(baseUrl, apiKey).map { it.allIds }
+
+    /**
+     * Queries the OpenAI-compatible `/models` endpoint (using `?type=all` on Venice AI so ASR/TTS models
+     * and per-model TTS voice lists are returned as well) and splits results into chat/tool, vision, STT,
+     * and TTS dropdown lists.
+     */
+    fun fetchModelCatalog(baseUrl: String, apiKey: String?): Result<ModelCatalog> {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        val url = "$cleanBase/models"
+        val isVenice = cleanBase.contains("venice.ai", ignoreCase = true)
+        val url = if (isVenice) "$cleanBase/models?type=all" else "$cleanBase/models"
         val reqBuilder = Request.Builder().url(url).get().header("Accept", "application/json")
         if (!apiKey.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
@@ -192,14 +210,74 @@ class OpenAiClient(
             http.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code}: ${body.take(180)}")
-                val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val id = arr.getJSONObject(i).optString("id")
-                        if (id.isNotBlank()) add(id)
-                    }
-                }.sorted()
+                parseModelCatalog(body)
             }
         }
+    }
+
+    internal fun parseModelCatalog(rawJson: String): ModelCatalog {
+        val arr = JSONObject(rawJson).optJSONArray("data") ?: JSONArray()
+        val chat = mutableListOf<String>()
+        val toolChat = mutableListOf<String>()
+        val vision = mutableListOf<String>()
+        val stt = mutableListOf<String>()
+        val tts = mutableListOf<String>()
+        val voicesMap = LinkedHashMap<String, List<String>>()
+        val all = mutableListOf<String>()
+
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").trim()
+            if (id.isEmpty()) continue
+            all += id
+
+            val type = o.optString("type").lowercase()
+            val spec = o.optJSONObject("model_spec")
+            val caps = spec?.optJSONObject("capabilities")
+
+            when (type) {
+                "asr", "stt", "audio" -> stt += id
+                "tts" -> {
+                    tts += id
+                    val vArr = spec?.optJSONArray("voices")
+                    if (vArr != null && vArr.length() > 0) {
+                        val vs = buildList {
+                            for (j in 0 until vArr.length()) {
+                                val v = vArr.optString(j).trim()
+                                if (v.isNotEmpty()) add(v)
+                            }
+                        }
+                        if (vs.isNotEmpty()) voicesMap[id] = vs
+                    }
+                }
+                "text", "" -> {
+                    val low = id.lowercase()
+                    if (type.isEmpty() && (low.contains("whisper") || low.contains("parakeet") || low.contains("scribe") || low.startsWith("stt-"))) {
+                        stt += id
+                    } else if (type.isEmpty() && (low.startsWith("tts-") || low.contains("kokoro") || low.contains("piper"))) {
+                        tts += id
+                    } else {
+                        chat += id
+                        if (caps?.optBoolean("supportsFunctionCalling", false) == true) {
+                            toolChat += id
+                        }
+                        if (caps?.optBoolean("supportsVision", false) == true || low.contains("vision") || low.contains("vl") || low.contains("mistral-31") || low.contains("gemini") || low.contains("gpt-4o")) {
+                            vision += id
+                        }
+                    }
+                }
+            }
+        }
+
+        val finalChat = (if (toolChat.isNotEmpty()) toolChat else chat).distinct().sorted()
+        val finalVision = (if (vision.isNotEmpty()) vision else finalChat).distinct().sorted()
+        return ModelCatalog(
+            chatModels = finalChat,
+            visionModels = finalVision,
+            sttModels = stt.distinct().sorted(),
+            ttsModels = tts.distinct().sorted(),
+            ttsVoicesByModel = voicesMap,
+            allIds = all.distinct().sorted(),
+        )
     }
 }

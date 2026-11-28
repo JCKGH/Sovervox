@@ -2,6 +2,7 @@ package app.voxa.assistant.ui
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -9,12 +10,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -22,12 +25,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -37,6 +42,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,20 +55,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.voxa.assistant.VoxaApp
 import app.voxa.assistant.config.ConfigStore
 import app.voxa.assistant.config.SecretStore
 import app.voxa.assistant.integrations.HomeAssistantClient
 import app.voxa.assistant.integrations.NextcloudCalDavClient
+import app.voxa.assistant.llm.ModelCatalog
 import app.voxa.assistant.llm.OpenAiClient
 import app.voxa.assistant.system.CalendarHelper
 import app.voxa.assistant.system.MessageBuffer
 import app.voxa.assistant.voice.LocalModelManager
+import app.voxa.assistant.voice.LocalSherpaSpeech
 import app.voxa.assistant.voice.LocalVoiceBundle
+import app.voxa.assistant.voice.VoxaVoiceInteractionService
 import app.voxa.assistant.voice.WakeWordService
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,6 +87,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VOICE_COMMAND) {
+            VoxaApp.instance.controller.startVoiceTurn()
+        }
+    }
 }
 
 @Composable
@@ -87,10 +104,10 @@ private fun MainShell(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var startedVoice by remember { mutableStateOf(false) }
-        if (autoStartVoice && !startedVoice) {
-            startedVoice = true
-            controller.startVoiceTurn()
-        }
+    if (autoStartVoice && !startedVoice) {
+        startedVoice = true
+        controller.startVoiceTurn()
+    }
 
     Scaffold(
         modifier = Modifier
@@ -142,11 +159,17 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     var downloadLabel by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableStateOf(0f) }
     var modelRefreshTick by remember { mutableIntStateOf(0) }
+    var catalog by remember { mutableStateOf<ModelCatalog?>(null) }
+    var taskLists by remember { mutableStateOf<List<String>>(emptyList()) }
+
     val wakeRunning by WakeWordService.running.collectAsState()
+    val wakeDetail by WakeWordService.statusDetail.collectAsState()
+    val wakeError by WakeWordService.lastError.collectAsState()
 
     val hasLlmKey = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_LLM_KEY) }
     val hasHaToken = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_HA_TOKEN) }
     val hasNcPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS) }
+    val isDefaultAssistantBound = VoxaVoiceInteractionService.instance != null
 
     val permsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -170,12 +193,36 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             ncPassInput = ""
         }
         if (cfg.wakeWordEnabled) {
-            WakeWordService.stop(ctx)
             WakeWordService.start(ctx)
         } else {
             WakeWordService.stop(ctx)
         }
         statusText = "Settings saved securely (Android Keystore)."
+    }
+
+    fun refreshCatalog(showStatus: Boolean) {
+        scope.launch {
+            if (showStatus) statusText = "Connecting to AI API & loading available models…"
+            val key = SecretStore.read(ctx, ConfigStore.SECRET_LLM_KEY)
+            val res = withContext(Dispatchers.IO) {
+                OpenAiClient().fetchModelCatalog(cfg.llmBaseUrl, key)
+            }
+            res.onSuccess { cat ->
+                catalog = cat
+                if (showStatus) {
+                    statusText = "Connected: ${cat.chatModels.size} chat/tool, ${cat.visionModels.size} vision, ${cat.sttModels.size} STT, ${cat.ttsModels.size} TTS models loaded."
+                }
+            }.onFailure { err ->
+                if (showStatus) statusText = "LLM test failed: ${err.message}"
+            }
+        }
+    }
+
+    // Automatically populate dropdowns when entering Settings if an API URL is configured
+    LaunchedEffect(cfg.llmBaseUrl, hasLlmKey) {
+        if (cfg.llmBaseUrl.isNotBlank() && (hasLlmKey || !cfg.llmBaseUrl.contains("venice.ai", ignoreCase = true))) {
+            refreshCatalog(showStatus = false)
+        }
     }
 
     Column(
@@ -209,15 +256,26 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 onClick = { ctx.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Set Default Asst")
+                Text(if (isDefaultAssistantBound) "Default Asst: Active" else "Set Default Asst")
             }
         }
-        OutlinedButton(
-            onClick = { ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            val enabled = MessageBuffer.isEnabled(ctx)
-            Text(if (enabled) "Message Reader Enabled (Notification Access)" else "Enable Message Reader (Notification Access)")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                modifier = Modifier.weight(1f),
+            ) {
+                val enabled = MessageBuffer.isEnabled(ctx)
+                Text(if (enabled) "Msg Reader: On" else "Enable Msg Reader")
+            }
+            OutlinedButton(
+                onClick = {
+                    val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
+                    ctx.startActivity(i)
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Battery / App Info")
+            }
         }
 
         HorizontalDivider()
@@ -237,49 +295,54 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = cfg.llmModel,
-            onValueChange = { cfg = cfg.copy(llmModel = it) },
-            label = { Text("Chat / Tool Model (e.g. deepseek-v4-1-flash-1017-uncensored)") },
-            singleLine = true,
+        OutlinedButton(
+            onClick = {
+                persist()
+                refreshCatalog(showStatus = true)
+            },
             modifier = Modifier.fillMaxWidth(),
+        ) { Text("Test AI Connection & Refresh Models") }
+
+        DropdownSelector(
+            label = "Chat / Tool Model",
+            selectedValue = cfg.llmModel,
+            options = catalog?.chatModels.orEmpty().ifEmpty { listOf(cfg.llmModel) },
+            onSelect = {
+                cfg = cfg.copy(llmModel = it)
+                ConfigStore.save(ctx, cfg)
+            },
         )
-        OutlinedTextField(
-            value = cfg.visionModel,
-            onValueChange = { cfg = cfg.copy(visionModel = it) },
-            label = { Text("Screen Vision Model (for screenshots)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+        DropdownSelector(
+            label = "Screen Vision Model (Screenshots)",
+            selectedValue = cfg.visionModel,
+            options = catalog?.visionModels.orEmpty().ifEmpty { listOf(cfg.visionModel) },
+            onSelect = {
+                cfg = cfg.copy(visionModel = it)
+                ConfigStore.save(ctx, cfg)
+            },
         )
         ToggleRow("Disable reasoning/thinking tokens (faster voice)", cfg.disableThinking) { cfg = cfg.copy(disableThinking = it) }
         ToggleRow("Enable Venice built-in web search (when no SearXNG)", cfg.enableVeniceWebSearch) { cfg = cfg.copy(enableVeniceWebSearch = it) }
 
-        OutlinedButton(
-            onClick = {
-                persist()
-                statusText = "Testing LLM connection…"
-                scope.launch {
-                    val res = withContext(Dispatchers.IO) {
-                        OpenAiClient().fetchModels(cfg.llmBaseUrl, SecretStore.read(ctx, ConfigStore.SECRET_LLM_KEY))
-                    }
-                    statusText = res.fold(
-                        onSuccess = { "LLM connected: ${it.size} models available (e.g. ${it.take(3).joinToString(", ")})" },
-                        onFailure = { "LLM test failed: ${it.message}" },
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Test AI Connection") }
-
         HorizontalDivider()
         Text("Always-On Local Wake Word (On-Device)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         ToggleRow(
-            if (wakeRunning) "Always-on wake word (Listening locally)" else "Always-on wake word (Off)",
+            if (wakeRunning) "Always-on wake word ($wakeDetail)" else "Always-on wake word (Off)",
             cfg.wakeWordEnabled,
         ) { enabled ->
             cfg = cfg.copy(wakeWordEnabled = enabled)
             ConfigStore.save(ctx, cfg)
             if (enabled) WakeWordService.start(ctx) else WakeWordService.stop(ctx)
+        }
+        wakeError?.let { err ->
+            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        if (!isDefaultAssistantBound) {
+            Text(
+                "Important: tap 'Set Default Asst' above and pick Voxa so the wake word can open the bottom sheet over any app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
         OutlinedTextField(
             value = cfg.wakePhrase,
@@ -288,17 +351,101 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-            "Runs locally via sherpa-onnx KWS + Silero VAD. Audio never leaves your phone while waiting for the wake phrase. Set Voxa's battery usage to Unrestricted in Android App Info for reliable background listening.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        val sensitivityOptions = listOf(
+            "High (easier to trigger, 0.18)" to 0.18f,
+            "Balanced (default, 0.25)" to 0.25f,
+            "Strict (fewer false triggers, 0.35)" to 0.35f,
         )
+        val currentSensLabel = sensitivityOptions.minByOrNull { kotlin.math.abs(it.second - cfg.wakeSensitivity) }?.first
+            ?: "Balanced (default, 0.25)"
+        DropdownSelector(
+            label = "Wake Word Sensitivity",
+            selectedValue = currentSensLabel,
+            options = sensitivityOptions.map { it.first },
+            onSelect = { chosen ->
+                val v = sensitivityOptions.firstOrNull { it.first == chosen }?.second ?: 0.25f
+                cfg = cfg.copy(wakeSensitivity = v)
+                ConfigStore.save(ctx, cfg)
+                if (cfg.wakeWordEnabled) WakeWordService.start(ctx)
+            },
+        )
+        val pauseOptions = listOf(
+            "Short pause (1.4s)" to 1_400L,
+            "Normal pause (2.0s, default)" to 2_000L,
+            "Long pause (2.8s — never rushes you)" to 2_800L,
+            "Extra long pause (3.5s)" to 3_500L,
+        )
+        val currentPauseLabel = pauseOptions.minByOrNull { kotlin.math.abs(it.second - cfg.silenceStopMs) }?.first
+            ?: "Normal pause (2.0s, default)"
+        DropdownSelector(
+            label = "Wait Before Answering (Speech Pause)",
+            selectedValue = currentPauseLabel,
+            options = pauseOptions.map { it.first },
+            onSelect = { chosen ->
+                val ms = pauseOptions.firstOrNull { it.first == chosen }?.second ?: 2_000L
+                cfg = cfg.copy(silenceStopMs = ms)
+                ConfigStore.save(ctx, cfg)
+            },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = {
+                    persist()
+                    statusText = "Wake word restarted with phrase '${cfg.wakePhrase}'."
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text("Apply Wake Phrase") }
+            OutlinedButton(
+                onClick = {
+                    val ok = VoxaVoiceInteractionService.instance?.showOverlay(fromKeyguard = false) == true
+                    statusText = if (ok) "Triggered system overlay." else "Voxa is not active as Default Digital Assistant yet."
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text("Test Overlay") }
+        }
 
         HorizontalDivider()
         Text("On-Device Speech Models (Local STT & TTS)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         ToggleRow("Prefer on-device Parakeet STT when downloaded", cfg.useLocalStt) { cfg = cfg.copy(useLocalStt = it) }
         ToggleRow("Prefer on-device Kokoro/Kitten TTS when downloaded", cfg.useLocalTts) { cfg = cfg.copy(useLocalTts = it) }
-        ToggleRow("Use compact Kitten Nano voice instead of Kokoro", cfg.preferKittenTts) { cfg = cfg.copy(preferKittenTts = it) }
+        ToggleRow("Use compact Kitten Nano voice (much faster on CPU)", cfg.preferKittenTts) {
+            cfg = cfg.copy(preferKittenTts = it, localTtsSpeakerId = if (it) 7 else 3)
+            ConfigStore.save(ctx, cfg)
+        }
+
+        val localVoices = if (cfg.preferKittenTts) LocalSherpaSpeech.KITTEN_VOICES else LocalSherpaSpeech.KOKORO_VOICES
+        val selectedLocalVoice = localVoices.firstOrNull { it.id == cfg.localTtsSpeakerId } ?: localVoices.first()
+        DropdownSelector(
+            label = if (cfg.preferKittenTts) "Local Voice (Kitten Nano)" else "Local Voice (Kokoro v1.0)",
+            selectedValue = selectedLocalVoice.label,
+            options = localVoices.map { it.label },
+            onSelect = { chosen ->
+                val opt = localVoices.firstOrNull { it.label == chosen } ?: return@DropdownSelector
+                cfg = cfg.copy(localTtsSpeakerId = opt.id)
+                ConfigStore.save(ctx, cfg)
+            },
+        )
+        OutlinedButton(
+            onClick = {
+                persist()
+                statusText = "Testing local voice '${selectedLocalVoice.label}'…"
+                scope.launch(Dispatchers.IO) {
+                    val res = VoxaApp.instance.controller.speech.local.speak(
+                        text = "Hi, I'm Voxa. This is how I sound with ${selectedLocalVoice.label.substringBefore('—').trim()}.",
+                        speakerId = cfg.localTtsSpeakerId,
+                        preferKitten = cfg.preferKittenTts,
+                    )
+                    withContext(Dispatchers.Main) {
+                        statusText = res.fold(
+                            onSuccess = { "Voice preview finished." },
+                            onFailure = { "Preview failed: ${it.message}" },
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Preview Local Voice") }
+
         ToggleRow("Offline fast-path (timers, alarms, flashlight, media)", cfg.offlineFastPathEnabled) { cfg = cfg.copy(offlineFastPathEnabled = it) }
 
         downloadLabel?.let { dl ->
@@ -364,12 +511,16 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = cfg.sttModel,
-            onValueChange = { cfg = cfg.copy(sttModel = it) },
-            label = { Text("STT Model (e.g. nvidia/parakeet-tdt-0.6b-v3)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+        DropdownSelector(
+            label = "Cloud STT Model",
+            selectedValue = cfg.sttModel,
+            options = catalog?.sttModels.orEmpty().ifEmpty {
+                listOf("nvidia/parakeet-tdt-0.6b-v3", "openai/whisper-large-v3", cfg.sttModel).distinct()
+            },
+            onSelect = {
+                cfg = cfg.copy(sttModel = it)
+                ConfigStore.save(ctx, cfg)
+            },
         )
         OutlinedTextField(
             value = cfg.ttsBaseUrl,
@@ -378,19 +529,31 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = cfg.ttsModel,
-            onValueChange = { cfg = cfg.copy(ttsModel = it) },
-            label = { Text("TTS Model (e.g. tts-kokoro)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+        val ttsModelOptions = catalog?.ttsModels.orEmpty().ifEmpty {
+            listOf("tts-kokoro", cfg.ttsModel).distinct()
+        }
+        DropdownSelector(
+            label = "Cloud TTS Model",
+            selectedValue = cfg.ttsModel,
+            options = ttsModelOptions,
+            onSelect = { chosen ->
+                val voicesForModel = catalog?.ttsVoicesByModel?.get(chosen).orEmpty()
+                val nextVoice = if (voicesForModel.isNotEmpty() && cfg.ttsVoice !in voicesForModel) voicesForModel.first() else cfg.ttsVoice
+                cfg = cfg.copy(ttsModel = chosen, ttsVoice = nextVoice)
+                ConfigStore.save(ctx, cfg)
+            },
         )
-        OutlinedTextField(
-            value = cfg.ttsVoice,
-            onValueChange = { cfg = cfg.copy(ttsVoice = it) },
-            label = { Text("TTS Voice (e.g. af_heart)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+        val cloudVoiceOptions = catalog?.ttsVoicesByModel?.get(cfg.ttsModel).orEmpty().ifEmpty {
+            listOf("af_heart", "af_bella", "af_nova", "af_sky", "am_michael", "am_adam", "bf_emma", "bm_george", cfg.ttsVoice).distinct()
+        }
+        DropdownSelector(
+            label = "Cloud TTS Voice",
+            selectedValue = cfg.ttsVoice,
+            options = cloudVoiceOptions,
+            onSelect = {
+                cfg = cfg.copy(ttsVoice = it)
+                ConfigStore.save(ctx, cfg)
+            },
         )
         ToggleRow("Speak replies aloud", cfg.speakReplies) { cfg = cfg.copy(speakReplies = it) }
 
@@ -453,13 +616,25 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = cfg.nextcloudDefaultTaskList,
-            onValueChange = { cfg = cfg.copy(nextcloudDefaultTaskList = it) },
-            label = { Text("Default Task List Name (blank = first list)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (taskLists.isNotEmpty()) {
+            DropdownSelector(
+                label = "Default Nextcloud Task List",
+                selectedValue = cfg.nextcloudDefaultTaskList.ifBlank { taskLists.first() },
+                options = taskLists,
+                onSelect = {
+                    cfg = cfg.copy(nextcloudDefaultTaskList = it)
+                    ConfigStore.save(ctx, cfg)
+                },
+            )
+        } else {
+            OutlinedTextField(
+                value = cfg.nextcloudDefaultTaskList,
+                onValueChange = { cfg = cfg.copy(nextcloudDefaultTaskList = it) },
+                label = { Text("Default Task List Name (blank = first list)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         OutlinedButton(
             onClick = {
                 persist()
@@ -470,7 +645,10 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                         NextcloudCalDavClient(OpenAiClient.defaultHttpClient()).listTaskLists(cfg.nextcloudUrl, cfg.nextcloudUsername, pass)
                     }
                     statusText = res.fold(
-                        onSuccess = { lists -> "Nextcloud OK: found ${lists.size} task list(s): ${lists.joinToString { it.name }}" },
+                        onSuccess = { lists ->
+                            taskLists = lists.map { it.name }
+                            "Nextcloud OK: found ${lists.size} task list(s): ${lists.joinToString { it.name }}"
+                        },
                         onFailure = { "Nextcloud failed: ${it.message}" },
                     )
                 }
@@ -506,31 +684,20 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
 
         val writableCals = remember(statusText) { CalendarHelper.writableCalendars(ctx) }
         if (writableCals.isNotEmpty()) {
-            var calMenuOpen by remember { mutableStateOf(false) }
-            val currentCalName = writableCals.firstOrNull { it.id == cfg.preferredCalendarId }?.name ?: "Automatic (Primary)"
-            androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = { calMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Default Calendar: $currentCalName")
-                }
-                DropdownMenu(expanded = calMenuOpen, onDismissRequest = { calMenuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Automatic (Primary)") },
-                        onClick = {
-                            cfg = cfg.copy(preferredCalendarId = null)
-                            calMenuOpen = false
-                        },
-                    )
-                    writableCals.forEach { cal ->
-                        DropdownMenuItem(
-                            text = { Text("${cal.name} (${cal.account})") },
-                            onClick = {
-                                cfg = cfg.copy(preferredCalendarId = cal.id)
-                                calMenuOpen = false
-                            },
-                        )
-                    }
-                }
-            }
+            val calOptions = listOf("Automatic (Primary)") + writableCals.map { "${it.name} (${it.account})" }
+            val currentCalName = writableCals.firstOrNull { it.id == cfg.preferredCalendarId }
+                ?.let { "${it.name} (${it.account})" }
+                ?: "Automatic (Primary)"
+            DropdownSelector(
+                label = "Default Calendar",
+                selectedValue = currentCalName,
+                options = calOptions,
+                onSelect = { chosen ->
+                    val cal = writableCals.firstOrNull { "${it.name} (${it.account})" == chosen }
+                    cfg = cfg.copy(preferredCalendarId = cal?.id)
+                    ConfigStore.save(ctx, cfg)
+                },
+            )
         }
 
         Spacer(Modifier.height(4.dp))
@@ -541,6 +708,58 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun DropdownSelector(
+    label: String,
+    selectedValue: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        selectedValue.ifBlank { "Select…" },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                }
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.heightIn(max = 360.dp),
+            ) {
+                options.forEach { opt ->
+                    DropdownMenuItem(
+                        text = { Text(opt) },
+                        onClick = {
+                            onSelect(opt)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

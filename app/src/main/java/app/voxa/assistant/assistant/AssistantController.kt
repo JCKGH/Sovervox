@@ -199,12 +199,18 @@ class AssistantController(private val appContext: Context) {
 
         WakeWordService.pauseForActiveTurn()
         _state.update { it.copy(listening = true, busy = true, statusLine = "Listening…") }
+        // Preload Parakeet STT while the user is speaking so transcription starts immediately when they finish
+        if (usingLocalStt) {
+            scope.launch(Dispatchers.IO) { speech.local.prewarmStt() }
+        }
         activeJob = scope.launch {
             try {
                 val wav = withContext(Dispatchers.IO) {
                     // Brief yield if WakeWordService is releasing AudioRecord
                     if (WakeWordService.running.value) Thread.sleep(120)
-                    speech.recordUntilSilence { amp ->
+                    speech.recordUntilSilence(
+                        silenceStopMs = cfg.silenceStopMs,
+                    ) { amp ->
                         _state.update { it.copy(amplitude = amp) }
                     }
                 }
@@ -271,6 +277,11 @@ class AssistantController(private val appContext: Context) {
             appendItem(ChatRole.ERROR, "Set your Venice AI API key in Settings before chatting.")
             _state.update { it.copy(busy = false, statusLine = null) }
             return
+        }
+
+        // Prewarm local TTS in parallel while waiting for the API response so speech starts immediately
+        if (cfg.speakReplies && cfg.useLocalTts) {
+            scope.launch(Dispatchers.IO) { speech.local.prewarmTts(cfg.preferKittenTts) }
         }
 
         val wantsScreen = _state.value.includeScreenOnNextTurn ||
@@ -470,6 +481,23 @@ class AssistantController(private val appContext: Context) {
                         it
                     },
                     onFailure = { "Error adding calendar event: ${it.message}" },
+                )
+            }
+
+            "delete_calendar_event" -> withContext(Dispatchers.IO) {
+                val id = if (args.has("event_id") && !args.isNull("event_id")) args.optLong("event_id", -1L).takeIf { it > 0L } else null
+                CalendarHelper.deleteEvent(
+                    ctx = appContext,
+                    eventId = id,
+                    titleQuery = args.optString("title").takeIf { it.isNotBlank() },
+                    startIso = args.optString("start_iso").takeIf { it.isNotBlank() },
+                    endIso = args.optString("end_iso").takeIf { it.isNotBlank() },
+                ).fold(
+                    onSuccess = {
+                        appendItem(ChatRole.TOOL_NOTE, it)
+                        it
+                    },
+                    onFailure = { "Error deleting calendar event: ${it.message}" },
                 )
             }
 

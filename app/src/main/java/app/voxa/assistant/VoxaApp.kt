@@ -11,10 +11,6 @@ class VoxaApp : Application() {
         super.onCreate()
         instance = this
         controller = AssistantController(applicationContext)
-        val cfg = app.voxa.assistant.config.ConfigStore.load(applicationContext)
-        if (cfg.wakeWordEnabled) {
-            app.voxa.assistant.voice.WakeWordService.start(applicationContext)
-        }
     }
 
     companion object {

@@ -187,7 +187,50 @@ object CalendarHelper {
         }
 
         val whenStr = if (allDay) startZdt.toLocalDate().toString() else startZdt.format(DISPLAY_FMT)
-        "Added '${title.trim()}' on $whenStr to calendar '${targetCal.name}'."
+        "Added '${title.trim()}' on $whenStr to calendar '${targetCal.name}' (event_id=$eventId)."
+    }
+
+    fun deleteEvent(
+        ctx: Context,
+        eventId: Long?,
+        titleQuery: String?,
+        startIso: String?,
+        endIso: String?,
+    ): Result<String> = runCatching {
+        require(canRead(ctx) && canWrite(ctx)) { "Calendar read/write permissions not granted." }
+
+        val targetId: Long
+        val targetTitle: String
+        if (eventId != null && eventId > 0L) {
+            targetId = eventId
+            targetTitle = titleQuery?.takeIf { it.isNotBlank() } ?: "event #$eventId"
+        } else {
+            val q = titleQuery?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                ?: error("Provide event_id or title to delete a calendar event.")
+            val zone = ZoneId.systemDefault()
+            val start = startIso?.takeIf { it.isNotBlank() }
+                ?: ZonedDateTime.now(zone).minusDays(7).toLocalDate().toString()
+            val end = endIso?.takeIf { it.isNotBlank() }
+                ?: ZonedDateTime.now(zone).plusDays(90).toLocalDate().toString()
+            val events = listEvents(ctx, start, end).getOrThrow()
+            val match = events.firstOrNull { it.title.trim().equals(q, ignoreCase = true) }
+                ?: events.firstOrNull { it.title.lowercase().contains(q) }
+                ?: error("No calendar event matching '$titleQuery' found between $start and $end.")
+            targetId = match.id
+            targetTitle = match.title
+        }
+
+        val uri = ContentUris.withAppendedId(Events.CONTENT_URI, targetId)
+        val deleted = ctx.contentResolver.delete(uri, null, null)
+        if (deleted > 0) {
+            "Deleted calendar event '$targetTitle' (event_id=$targetId)."
+        } else {
+            // Synced DAVx5 events sometimes require STATUS_CANCELED fallback if delete returns 0
+            val cv = ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) }
+            val updated = ctx.contentResolver.update(uri, cv, null, null)
+            if (updated > 0) "Cancelled calendar event '$targetTitle' (event_id=$targetId)."
+            else error("Could not delete calendar event #$targetId.")
+        }
     }
 
     fun formatEvent(e: CalendarEventItem): String {
@@ -201,7 +244,7 @@ object CalendarHelper {
         }
         val loc = e.location?.let { " @ $it" }.orEmpty()
         val cal = e.calendarName?.let { " [$it]" }.orEmpty()
-        return "$timeText: ${e.title}$loc$cal"
+        return "- ${e.title}: $timeText$loc$cal (event_id=${e.id})"
     }
 
     internal fun parseLocalOrZoned(raw: String, zone: ZoneId, startOfDay: Boolean): ZonedDateTime {

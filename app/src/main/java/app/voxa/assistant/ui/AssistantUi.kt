@@ -384,7 +384,19 @@ private fun ChatBubble(item: ChatItem) {
                     )
                     Spacer(Modifier.height(2.dp))
                 }
-                Text(item.text, style = MaterialTheme.typography.bodyMedium, color = fg)
+                if (item.role == ChatRole.ASSISTANT) {
+                    val styled = remember(item.text) {
+                        MarkdownFormatter.parse(
+                            markdown = item.text,
+                            codeBg = Color(0xFF0E131D),
+                            codeFg = Color(0xFF9AC5B0),
+                            headingColor = Color(0xFFE6EBF5),
+                        )
+                    }
+                    Text(styled, style = MaterialTheme.typography.bodyMedium, color = fg)
+                } else {
+                    Text(item.text, style = MaterialTheme.typography.bodyMedium, color = fg)
+                }
             }
         }
     }

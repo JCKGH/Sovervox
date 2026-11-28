@@ -116,10 +116,11 @@ data class VoxaConfig(
     val useLocalStt: Boolean = true,
     val useLocalTts: Boolean = true,
     val preferKittenTts: Boolean = false,
-    val localTtsSpeakerId: Int = 0,
+    val localTtsSpeakerId: Int = 3,
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = "Hey Voxa",
     val wakeSensitivity: Float = 0.25f,
+    val silenceStopMs: Long = 2_000L,
     val offlineFastPathEnabled: Boolean = true,
     val homeAssistantUrl: String = "",
     val nextcloudUrl: String = "",
@@ -163,10 +164,11 @@ object ConfigStore {
                 useLocalStt = j.optBoolean("useLocalStt", true),
                 useLocalTts = j.optBoolean("useLocalTts", true),
                 preferKittenTts = j.optBoolean("preferKittenTts", false),
-                localTtsSpeakerId = j.optInt("localTtsSpeakerId", 0),
+                localTtsSpeakerId = j.optInt("localTtsSpeakerId", 3),
                 wakeWordEnabled = j.optBoolean("wakeWordEnabled", false),
                 wakePhrase = j.optString("wakePhrase", "Hey Voxa"),
                 wakeSensitivity = j.optDouble("wakeSensitivity", 0.25).toFloat().coerceIn(0.10f, 0.70f),
+                silenceStopMs = j.optLong("silenceStopMs", 2_000L).coerceIn(1_000L, 4_500L),
                 offlineFastPathEnabled = j.optBoolean("offlineFastPathEnabled", true),
                 homeAssistantUrl = j.optString("homeAssistantUrl", ""),
                 nextcloudUrl = j.optString("nextcloudUrl", ""),
@@ -205,6 +207,7 @@ object ConfigStore {
             put("wakeWordEnabled", cfg.wakeWordEnabled)
             put("wakePhrase", cfg.wakePhrase.trim().ifEmpty { "Hey Voxa" })
             put("wakeSensitivity", cfg.wakeSensitivity.toDouble())
+            put("silenceStopMs", cfg.silenceStopMs)
             put("offlineFastPathEnabled", cfg.offlineFastPathEnabled)
             put("homeAssistantUrl", cfg.homeAssistantUrl.trim().trimEnd('/'))
             put("nextcloudUrl", cfg.nextcloudUrl.trim().trimEnd('/'))

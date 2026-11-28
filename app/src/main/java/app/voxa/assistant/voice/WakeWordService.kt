@@ -55,6 +55,12 @@ class WakeWordService : Service() {
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
 
+        private val _statusDetail = MutableStateFlow("Off")
+        val statusDetail: StateFlow<String> = _statusDetail.asStateFlow()
+
+        private val _lastError = MutableStateFlow<String?>(null)
+        val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
         @Volatile
         private var pausedForTurn = false
 
@@ -68,13 +74,21 @@ class WakeWordService : Service() {
 
         fun start(ctx: Context) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                _lastError.value = "Microphone permission not granted."
+                _statusDetail.value = "Needs microphone permission"
                 return
             }
+            _lastError.value = null
+            _statusDetail.value = "Starting…"
             val intent = Intent(ctx, WakeWordService::class.java)
-            ContextCompat.startForegroundService(ctx, intent)
+            runCatching { ContextCompat.startForegroundService(ctx, intent) }.onFailure { err ->
+                _lastError.value = "Could not start wake service: ${err.message}"
+                _statusDetail.value = "Start failed"
+            }
         }
 
         fun stop(ctx: Context) {
+            _statusDetail.value = "Off"
             ctx.stopService(Intent(ctx, WakeWordService::class.java))
         }
     }
@@ -87,22 +101,33 @@ class WakeWordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _lastError.value = "Microphone permission not granted."
+            _statusDetail.value = "Needs microphone permission"
             stopSelf()
             return START_NOT_STICKY
         }
         createChannel()
         val cfg = ConfigStore.load(applicationContext)
-        startForeground(
-            NOTIF_ID,
-            buildNotification(cfg.wakePhrase),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-        )
-        if (worker == null || worker?.isAlive != true) {
-            stopFlag = false
-            worker = Thread(::listenLoop, "voxa-wake-word").apply {
-                isDaemon = true
-                start()
-            }
+        try {
+            startForeground(
+                NOTIF_ID,
+                buildNotification(cfg.wakePhrase),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } catch (t: Throwable) {
+            _lastError.value = "Foreground service failed: ${t.message}"
+            _statusDetail.value = "Start failed"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Always restart worker so updated wake phrase / sensitivity take effect immediately
+        stopFlag = true
+        worker?.interrupt()
+        worker?.join(400)
+        stopFlag = false
+        worker = Thread(::listenLoop, "voxa-wake-word").apply {
+            isDaemon = true
+            start()
         }
         _running.value = true
         return START_STICKY
@@ -113,22 +138,30 @@ class WakeWordService : Service() {
         worker?.interrupt()
         worker = null
         _running.value = false
+        _statusDetail.value = "Off"
         super.onDestroy()
     }
 
     @SuppressLint("MissingPermission")
     private fun listenLoop() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val cfg = ConfigStore.load(applicationContext)
+        val phrase = cfg.wakePhrase.ifBlank { "Hey Voxa" }
         val keywordLines = runCatching {
             WakePhraseEncoder.buildKeywordLines(
                 assets = assets,
-                rawPhrases = cfg.wakePhrase.ifBlank { "hey voxa" },
-                boost = 1.5f,
+                rawPhrases = phrase,
+                boost = 1.6f,
                 threshold = cfg.wakeSensitivity,
             )
+        }.onFailure { err ->
+            _lastError.value = "Wake phrase encoding error: ${err.message}"
+            _statusDetail.value = "Encoding error"
         }.getOrDefault("")
 
         if (keywordLines.isBlank()) {
+            _lastError.value = "Could not encode wake phrase '$phrase'. Try plain English words like 'Hey Voxa'."
+            _statusDetail.value = "Invalid wake phrase"
             stopSelf()
             return
         }
@@ -138,14 +171,15 @@ class WakeWordService : Service() {
         var stream: OnlineStream? = null
 
         try {
+            _statusDetail.value = "Loading wake model…"
             vad = Vad(
                 assets,
                 VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = "vad/silero_vad.onnx",
-                        threshold = 0.5f,
+                        threshold = 0.45f,
                         minSilenceDuration = 0.25f,
-                        minSpeechDuration = 0.20f,
+                        minSpeechDuration = 0.18f,
                         windowSize = CHUNK_SAMPLES,
                     ),
                     sampleRate = SAMPLE_RATE,
@@ -167,7 +201,7 @@ class WakeWordService : Service() {
                         numThreads = 1,
                     ),
                     keywordsFile = "kws/keywords.txt",
-                    keywordsScore = 1.5f,
+                    keywordsScore = 1.6f,
                     keywordsThreshold = cfg.wakeSensitivity,
                     numTrailingBlanks = 2,
                 ),
@@ -186,6 +220,7 @@ class WakeWordService : Service() {
                     stream = null
                     vad.reset()
                     preRoll.clear()
+                    _statusDetail.value = "Paused during active turn"
                     Thread.sleep(80)
                     continue
                 }
@@ -196,24 +231,56 @@ class WakeWordService : Service() {
                     AudioFormat.ENCODING_PCM_16BIT,
                 ).coerceAtLeast(CHUNK_SAMPLES * 4)
 
-                val recorder = AudioRecord(
+                val recorder = listOf(
                     MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2,
-                )
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    recorder.release()
-                    Thread.sleep(500)
+                    MediaRecorder.AudioSource.MIC,
+                ).firstNotNullOfOrNull { src ->
+                    runCatching {
+                        val r = AudioRecord(
+                            src,
+                            SAMPLE_RATE,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            maxOf(minBuf * 2, SAMPLE_RATE * 4),
+                        )
+                        if (r.state == AudioRecord.STATE_INITIALIZED) r else {
+                            r.release()
+                            null
+                        }
+                    }.getOrNull()
+                }
+                if (recorder == null) {
+                    _lastError.value = "Microphone busy or unavailable."
+                    _statusDetail.value = "Waiting for microphone…"
+                    Thread.sleep(600)
                     continue
                 }
 
                 try {
                     recorder.startRecording()
+                    if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        _lastError.value = "AudioRecord refused to start recording."
+                        _statusDetail.value = "Mic blocked"
+                        Thread.sleep(600)
+                        continue
+                    }
+                    _lastError.value = null
+                    _statusDetail.value = "Listening for \"$phrase\""
+                    var silencedLogged = false
+
                     while (!stopFlag && !pausedForTurn) {
                         val n = recorder.read(shortBuf, 0, shortBuf.size)
                         if (n <= 0) continue
+
+                        val silenced = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
+                        if (silenced && !silencedLogged) {
+                            silencedLogged = true
+                            _statusDetail.value = "Mic silenced by Android (check Default Assistant & battery)"
+                        } else if (!silenced && silencedLogged) {
+                            silencedLogged = false
+                            _statusDetail.value = "Listening for \"$phrase\""
+                        }
+
                         for (i in 0 until n) floatBuf[i] = shortBuf[i] / 32768f
                         val chunk = if (n == floatBuf.size) floatBuf else floatBuf.copyOf(n)
 
@@ -251,6 +318,7 @@ class WakeWordService : Service() {
                                     activeStream.release()
                                     stream = null
                                     vad.reset()
+                                    _statusDetail.value = "Wake phrase heard!"
                                     onWakeDetected()
                                     break
                                 }
@@ -267,8 +335,9 @@ class WakeWordService : Service() {
             }
         } catch (_: InterruptedException) {
             // Normal shutdown
-        } catch (_: Throwable) {
-            // Keep process alive; user can toggle wake word in Settings
+        } catch (t: Throwable) {
+            _lastError.value = "Wake engine error: ${t.javaClass.simpleName}: ${t.message}"
+            _statusDetail.value = "Error"
         } finally {
             stream?.release()
             vad?.release()
@@ -277,16 +346,23 @@ class WakeWordService : Service() {
     }
 
     private fun onWakeDetected() {
-        val svc = VoxaVoiceInteractionService.instance
-        if (svc != null && svc.showOverlay(fromKeyguard = false)) {
-            return
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        mainHandler.post {
+            val svc = VoxaVoiceInteractionService.instance
+            if (svc != null && svc.showOverlay(fromKeyguard = false)) {
+                return@post
+            }
+            // Fallback when Voxa is not yet bound as the system Default Digital Assistant
+            val launch = Intent(applicationContext, MainActivity::class.java).apply {
+                action = Intent.ACTION_VOICE_COMMAND
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            runCatching { startActivity(launch) }
+                .onFailure {
+                    _lastError.value = "Wake heard, but Android blocked overlay. Set Voxa as Default Digital Assistant."
+                    WakeWordService.resumeAfterTurn()
+                }
         }
-        val launch = Intent(applicationContext, MainActivity::class.java).apply {
-            action = Intent.ACTION_VOICE_COMMAND
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        runCatching { startActivity(launch) }
-            .onFailure { VoxaApp.instance.controller.startVoiceTurn() }
     }
 
     private fun createChannel() {

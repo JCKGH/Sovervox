@@ -12,6 +12,9 @@ import android.media.MediaRecorder
 import android.speech.tts.TextToSpeech
 import androidx.core.content.ContextCompat
 import app.voxa.assistant.config.VoxaConfig
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -93,22 +96,25 @@ class SpeechEngine(
     }
 
     /**
-     * Records 16kHz PCM audio until [stopRecording] is called or 1.4s of silence follows speech.
-     * Blocks the calling IO thread. Returns WAV bytes or null if no audio captured.
+     * Records 16kHz PCM audio using Silero VAD (same neural speech detector as Robot) so normal pauses
+     * mid-sentence or soft-spoken syllables never cut you off early. Falls back to adaptive RMS only if
+     * Silero VAD cannot load.
      */
     @SuppressLint("MissingPermission")
     fun recordUntilSilence(
-        maxDurationMs: Long = 20_000L,
-        silenceStopMs: Long = 1_400L,
+        maxDurationMs: Long = 30_000L,
+        silenceStopMs: Long = 2_000L,
+        noSpeechTimeoutMs: Long = 7_500L,
         onAmplitude: (Float) -> Unit = {},
     ): ByteArray? {
         if (!hasRecordPermission()) return null
         stopRequested = false
+        val frameSize = 512 // 32 ms at 16 kHz (matches Silero VAD)
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(SAMPLE_RATE / 5 * 2)
+        ).coerceAtLeast(SAMPLE_RATE / 4 * 2)
 
         val recorder = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -122,45 +128,82 @@ class SpeechEngine(
             return null
         }
 
+        val vad = runCatching {
+            Vad(
+                ctx.assets,
+                VadModelConfig(
+                    sileroVadModelConfig = SileroVadModelConfig(
+                        model = "vad/silero_vad.onnx",
+                        threshold = 0.42f,
+                        minSilenceDuration = 0.25f,
+                        minSpeechDuration = 0.20f,
+                        windowSize = frameSize,
+                        maxSpeechDuration = 30.0f,
+                    ),
+                    sampleRate = SAMPLE_RATE,
+                    numThreads = 1,
+                ),
+            )
+        }.getOrNull()
+
         val pcmOut = ByteArrayOutputStream()
-        val buf = ShortArray(1024)
-        val byteBuf = ByteArray(buf.size * 2)
+        val shortBuf = ShortArray(frameSize)
+        val floatBuf = FloatArray(frameSize)
+        val byteBuf = ByteArray(frameSize * 2)
         val startMs = System.currentTimeMillis()
         var heardSpeech = false
         var lastSpeechMs = startMs
+        var noiseFloor = 180f
 
         try {
             recorder.startRecording()
             while (!stopRequested) {
                 val now = System.currentTimeMillis()
                 if (now - startMs >= maxDurationMs) break
-                val read = recorder.read(buf, 0, buf.size)
+                val read = recorder.read(shortBuf, 0, shortBuf.size)
                 if (read <= 0) continue
 
                 var sumSq = 0.0
                 for (i in 0 until read) {
-                    val s = buf[i].toInt()
+                    val s = shortBuf[i].toInt()
                     sumSq += s * s
+                    floatBuf[i] = s / 32768f
                     byteBuf[i * 2] = (s and 0xFF).toByte()
                     byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
                 }
                 pcmOut.write(byteBuf, 0, read * 2)
 
                 val rms = sqrt(sumSq / read).toFloat()
-                onAmplitude((rms / 8000f).coerceIn(0f, 1f))
+                onAmplitude((rms / 6500f).coerceIn(0f, 1f))
 
-                if (rms > 650f) {
+                val isSpeech = if (vad != null && read == frameSize) {
+                    vad.acceptWaveform(floatBuf)
+                    val detected = vad.isSpeechDetected()
+                    while (!vad.empty()) vad.pop()
+                    // Also count clear energy above adaptive noise floor so soft trailing syllables keep speech alive
+                    detected || (heardSpeech && rms > maxOf(noiseFloor * 1.8f, 260f))
+                } else {
+                    if (!heardSpeech) noiseFloor = (noiseFloor * 0.92f + rms * 0.08f).coerceIn(100f, 900f)
+                    rms > maxOf(noiseFloor * 2.2f, 320f)
+                }
+
+                if (!isSpeech && !heardSpeech) {
+                    noiseFloor = (noiseFloor * 0.92f + rms * 0.08f).coerceIn(100f, 900f)
+                }
+
+                if (isSpeech) {
                     heardSpeech = true
                     lastSpeechMs = now
                 } else if (heardSpeech && (now - lastSpeechMs) >= silenceStopMs) {
                     break
-                } else if (!heardSpeech && (now - startMs) >= 6_500L) {
+                } else if (!heardSpeech && (now - startMs) >= noSpeechTimeoutMs) {
                     break
                 }
             }
         } finally {
             runCatching { recorder.stop() }
             recorder.release()
+            runCatching { vad?.release() }
             onAmplitude(0f)
         }
 

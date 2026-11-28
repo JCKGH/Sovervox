@@ -218,6 +218,39 @@ object DeviceActions {
     ): Result<String> = runCatching {
         val q = query.trim().lowercase()
         val pm = ctx.packageManager
+
+        // For generic category names ("calendar", "browser", "maps", "clock", "messages"), honor the user's
+        // configured Android default app rather than arbitrarily picking whichever app happens to be named "Calendar".
+        if (q == "calendar" || q == "my calendar") {
+            val calIntent = Intent(Intent.ACTION_VIEW).apply {
+                data = android.provider.CalendarContract.CONTENT_URI.buildUpon()
+                    .appendPath("time")
+                    .appendPath(System.currentTimeMillis().toString())
+                    .build()
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val resolved = pm.resolveActivity(calIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            val pkg = resolved?.activityInfo?.packageName
+            if (pkg != null && pkg != "android" && pkg != ctx.packageName) {
+                launch(calIntent)
+                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault("Calendar")
+                return@runCatching "Opened $label."
+            }
+        }
+        if (q == "browser" || q == "web browser") {
+            val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pkg = pm.resolveActivity(web, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+            if (pkg != null && pkg != "android") {
+                val launchWeb = pm.getLaunchIntentForPackage(pkg)
+                if (launchWeb != null) {
+                    launchWeb.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    launch(launchWeb)
+                    val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault("Browser")
+                    return@runCatching "Opened $label."
+                }
+            }
+        }
+
         val apps = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
             PackageManager.MATCH_ALL,

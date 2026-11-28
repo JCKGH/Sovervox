@@ -17,9 +17,15 @@ import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import java.io.File
 
+data class LocalVoiceOption(
+    val id: Int,
+    val label: String,
+    val code: String,
+)
+
 /**
- * On-device STT (NVIDIA Parakeet TDT 0.6B v3 int8) and TTS (Kokoro v1.0 or Kitten Nano 0.8) via sherpa-onnx.
- * Zero audio leaves the phone when local speech is enabled.
+ * On-device STT (NVIDIA Parakeet TDT 0.6B v3 int8) and streaming TTS (Kokoro v1.0 or Kitten Nano 0.8)
+ * via sherpa-onnx. Audio never leaves the phone when local speech is enabled.
  */
 class LocalSherpaSpeech(private val ctx: Context) {
     private val sttLock = Any()
@@ -43,6 +49,33 @@ class LocalSherpaSpeech(private val ctx: Context) {
             listOf(LocalVoiceBundle.TTS_KOKORO_V1, LocalVoiceBundle.TTS_KITTEN_NANO)
         }
         return order.firstOrNull { LocalModelManager.isInstalled(ctx, it) }
+    }
+
+    /**
+     * Preloads Parakeet STT in the background while the user is speaking so transcription starts
+     * immediately when speech ends rather than paying ONNX load latency afterward.
+     */
+    fun prewarmStt() {
+        if (!isLocalSttReady()) return
+        synchronized(sttLock) {
+            if (recognizer == null) {
+                runCatching { recognizer = loadRecognizer() }
+            }
+        }
+    }
+
+    /** Preloads local TTS in the background while the LLM is generating a response. */
+    fun prewarmTts(preferKitten: Boolean) {
+        val bundle = availableLocalTtsBundle(preferKitten) ?: return
+        synchronized(ttsLock) {
+            if (tts == null || ttsBundleLoaded != bundle) {
+                runCatching {
+                    tts?.release()
+                    tts = loadTts(bundle)
+                    ttsBundleLoaded = bundle
+                }
+            }
+        }
     }
 
     fun transcribePcm(pcm16Le: ByteArray, sampleRate: Int = 16_000): Result<String> = runCatching {
@@ -70,7 +103,11 @@ class LocalSherpaSpeech(private val ctx: Context) {
         }
     }
 
-    fun speak(text: String, speakerId: Int = 0, speed: Float = 1.0f, preferKitten: Boolean = false): Result<Unit> = runCatching {
+    /**
+     * Streams synthesized sentences directly into AudioTrack via [TtsStreamCallback] so playback starts
+     * as soon as the first sentence is ready instead of waiting for the entire reply.
+     */
+    fun speak(text: String, speakerId: Int = 3, speed: Float = 1.0f, preferKitten: Boolean = false): Result<Unit> = runCatching {
         val clean = sanitizeForEspeak(text)
         if (clean.isEmpty()) return@runCatching
         stopFlag = false
@@ -89,16 +126,84 @@ class LocalSherpaSpeech(private val ctx: Context) {
             }
 
             val sr = engine.sampleRate().takeIf { it > 0 } ?: 24_000
+            val maxSid = (engine.numSpeakers() - 1).coerceAtLeast(0)
+            val safeSid = speakerId.coerceIn(0, maxSid)
             val genCfg = GenerationConfig(
-                sid = speakerId.coerceAtLeast(0),
+                sid = safeSid,
                 speed = speed.coerceIn(0.6f, 1.8f),
                 extra = if (bundle == LocalVoiceBundle.TTS_KOKORO_V1) mapOf("lang" to "en-us") else null,
             )
 
-            val generated = engine.generateWithConfig(clean, genCfg)
-            if (stopFlag || generated.samples.isEmpty()) return@runCatching
-            playFloatPcm(generated.samples, generated.sampleRate.takeIf { it > 0 } ?: sr)
+            val track = buildAudioTrack(sr)
+            activeTrack = track
+            var started = false
+            var wroteAny = false
+
+            try {
+                val cb = TtsStreamCallback { chunk ->
+                    if (stopFlag) return@TtsStreamCallback false
+                    if (chunk.isEmpty()) return@TtsStreamCallback true
+                    if (!started) {
+                        track.play()
+                        started = true
+                    }
+                    wroteAny = true
+                    writeChunk(track, chunk)
+                }
+                engine.generateWithConfigAndCallback(clean, genCfg, cb)
+                cb.failure()?.let { throw it }
+
+                if (wroteAny && !stopFlag) {
+                    Thread.sleep(350L)
+                }
+            } finally {
+                runCatching {
+                    track.pause()
+                    track.flush()
+                    track.release()
+                }
+                if (activeTrack === track) activeTrack = null
+            }
         }
+    }
+
+    private fun writeChunk(track: AudioTrack, samples: FloatArray): Boolean {
+        var offset = 0
+        while (!stopFlag && offset < samples.size) {
+            val n = minOf(4096, samples.size - offset)
+            val written = track.write(samples, offset, n, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) return false
+            offset += written
+        }
+        return !stopFlag
+    }
+
+    private fun buildAudioTrack(sampleRate: Int): AudioTrack {
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_FLOAT,
+        ).coerceAtLeast(sampleRate * 4 / 4)
+
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .setBufferSizeInBytes(maxOf(minBuf, sampleRate * 4 * 4))
+            .build().apply {
+                runCatching { setStartThresholdInFrames(sampleRate / 10) }
+            }
     }
 
     fun stopSpeaking() {
@@ -191,58 +296,40 @@ class LocalSherpaSpeech(private val ctx: Context) {
         )
     }
 
-    private fun playFloatPcm(samples: FloatArray, sampleRate: Int) {
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT,
-        ).coerceAtLeast(sampleRate * 4 / 4)
-
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(minBuf, sampleRate * 4))
-            .build()
-
-        activeTrack = track
-        try {
-            track.play()
-            var offset = 0
-            val chunk = 4096
-            while (!stopFlag && offset < samples.size) {
-                val n = minOf(chunk, samples.size - offset)
-                val written = track.write(samples, offset, n, AudioTrack.WRITE_BLOCKING)
-                if (written <= 0) break
-                offset += written
-            }
-            if (!stopFlag) {
-                // Allow tail buffer to drain
-                val drainMs = ((minBuf.toLong() / 4L) * 1000L / sampleRate).coerceIn(80L, 400L)
-                Thread.sleep(drainMs)
-            }
-        } finally {
-            runCatching {
-                track.pause()
-                track.flush()
-                track.release()
-            }
-            if (activeTrack === track) activeTrack = null
-        }
-    }
-
     companion object {
+        /** Curated Kokoro v1.0 multi-lang English speaker IDs matching voices.bin */
+        val KOKORO_VOICES: List<LocalVoiceOption> = listOf(
+            LocalVoiceOption(3, "Heart — US Female (Warm, default)", "af_heart"),
+            LocalVoiceOption(2, "Bella — US Female (Clear)", "af_bella"),
+            LocalVoiceOption(0, "Alloy — US Female", "af_alloy"),
+            LocalVoiceOption(1, "Aoede — US Female", "af_aoede"),
+            LocalVoiceOption(6, "Nicole — US Female (Soft)", "af_nicole"),
+            LocalVoiceOption(7, "Nova — US Female", "af_nova"),
+            LocalVoiceOption(9, "Sarah — US Female", "af_sarah"),
+            LocalVoiceOption(10, "Sky — US Female", "af_sky"),
+            LocalVoiceOption(11, "Adam — US Male", "am_adam"),
+            LocalVoiceOption(12, "Echo — US Male", "am_echo"),
+            LocalVoiceOption(14, "Fenrir — US Male", "am_fenrir"),
+            LocalVoiceOption(16, "Michael — US Male (Clear)", "am_michael"),
+            LocalVoiceOption(18, "Puck — US Male", "am_puck"),
+            LocalVoiceOption(20, "Alice — UK Female", "bf_alice"),
+            LocalVoiceOption(21, "Emma — UK Female", "bf_emma"),
+            LocalVoiceOption(25, "George — UK Male", "bm_george"),
+            LocalVoiceOption(26, "Lewis — UK Male", "bm_lewis"),
+        )
+
+        /** Kitten Nano 0.8 speaker IDs (0-7: pairs of male/female expressive voices) */
+        val KITTEN_VOICES: List<LocalVoiceOption> = listOf(
+            LocalVoiceOption(7, "Kitten Female 5 (Clear, default)", "expr_voice_5_f"),
+            LocalVoiceOption(6, "Kitten Male 5", "expr_voice_5_m"),
+            LocalVoiceOption(5, "Kitten Female 4", "expr_voice_4_f"),
+            LocalVoiceOption(4, "Kitten Male 4", "expr_voice_4_m"),
+            LocalVoiceOption(3, "Kitten Female 3", "expr_voice_3_f"),
+            LocalVoiceOption(2, "Kitten Male 3", "expr_voice_3_m"),
+            LocalVoiceOption(1, "Kitten Female 2", "expr_voice_2_f"),
+            LocalVoiceOption(0, "Kitten Male 2", "expr_voice_2_m"),
+        )
+
         internal fun sanitizeForEspeak(raw: String): String = raw
             .replace(Regex("[*_`#~]+"), " ")
             .replace(Regex("https?://\\S+"), "")

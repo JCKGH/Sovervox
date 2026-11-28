@@ -107,6 +107,18 @@ object ToolDefinitions {
                 listOf("title", "start_iso"),
             ),
         )
+        put(
+            fn(
+                "delete_calendar_event",
+                "Delete a calendar event from the phone's calendar provider (synced via DAVx5). Pass event_id from list_calendar_events/add_calendar_event, or pass title to find and delete it.",
+                mapOf(
+                    "event_id" to prop("integer", "Event ID returned by list_calendar_events or add_calendar_event"),
+                    "title" to prop("string", "Event title to search and delete if event_id is not known"),
+                    "start_iso" to prop("string", "Optional search range start ISO date"),
+                    "end_iso" to prop("string", "Optional search range end ISO date"),
+                ),
+            ),
+        )
 
         // Alarms & Timers (Google Clock / default Clock via AlarmClock intents)
         put(

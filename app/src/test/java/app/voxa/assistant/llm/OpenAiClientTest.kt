@@ -107,4 +107,24 @@ class OpenAiClientTest {
         assertTrue(parsed is LlmTurnResult.TextReply)
         assertEquals("Alarm is set for 7:30 AM.", (parsed as LlmTurnResult.TextReply).text)
     }
+
+    @Test
+    fun parsesVeniceModelCatalogIntoDropdownBuckets() {
+        val raw = """
+            {
+              "data": [
+                {"id": "deepseek-v4-1-flash", "type": "text", "model_spec": {"capabilities": {"supportsFunctionCalling": true, "supportsVision": false}}},
+                {"id": "gemini-4-neon", "type": "text", "model_spec": {"capabilities": {"supportsFunctionCalling": true, "supportsVision": true}}},
+                {"id": "nvidia/parakeet-tdt-0.6b-v3", "type": "asr"},
+                {"id": "tts-kokoro", "type": "tts", "model_spec": {"voices": ["af_heart", "am_michael"]}}
+              ]
+            }
+        """.trimIndent()
+        val cat = OpenAiClient().parseModelCatalog(raw)
+        assertEquals(listOf("deepseek-v4-1-flash", "gemini-4-neon"), cat.chatModels)
+        assertEquals(listOf("gemini-4-neon"), cat.visionModels)
+        assertEquals(listOf("nvidia/parakeet-tdt-0.6b-v3"), cat.sttModels)
+        assertEquals(listOf("tts-kokoro"), cat.ttsModels)
+        assertEquals(listOf("af_heart", "am_michael"), cat.ttsVoicesByModel["tts-kokoro"])
+    }
 }

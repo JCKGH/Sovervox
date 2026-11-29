@@ -323,6 +323,21 @@ fun AssistantOverlaySheet(
             shape = sheetShape,
             color = surfaceColor,
         ) {
+            // The system paints a ~45% black protection scrim over the last navigation-bar strip of
+            // a voice-interaction window and ignores navigationBarColor/contrast flags, so brighten
+            // an equivalent strip by 1/0.55 to land back on the surface colour after compositing.
+            val unDimmmed = Color(
+                (surfaceColor.red / 0.68f).coerceAtMost(1f),
+                (surfaceColor.green / 0.68f).coerceAtMost(1f),
+                (surfaceColor.blue / 0.68f).coerceAtMost(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(if (imeBottomPx > 0) 0.dp else innerNavInset + 6.dp)
+                    .background(if (imeBottomPx > 0) surfaceColor else unDimmmed),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

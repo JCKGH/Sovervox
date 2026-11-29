@@ -12,6 +12,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.key
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,6 +101,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_DISMISS_KEYGUARD = "voxa_dismiss_keyguard"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -109,6 +119,7 @@ class MainActivity : ComponentActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
+        maybeDismissKeyguard(intent)
         handleIncomingSharedImage(intent)
         maybeShowTimerFired(intent)
 
@@ -121,6 +132,22 @@ class MainActivity : ComponentActivity() {
                     useDynamicColors = useDynamicColors,
                     onDynamicColorsChanged = { useDynamicColors = it },
                 )
+            }
+        }
+    }
+
+    /** Opens over the keyguard and raises the system unlock prompt, like other apps do. */
+    private fun maybeDismissKeyguard(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_DISMISS_KEYGUARD, false) != true) return
+        intent.removeExtra(EXTRA_DISMISS_KEYGUARD)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        android.util.Log.d("VoxaLock", "dismiss-keyguard requested")
+        // Post until the window is attached; calling it in onCreate can be a no-op.
+        window.decorView.post {
+            runCatching {
+                getSystemService(android.app.KeyguardManager::class.java)
+                    ?.requestDismissKeyguard(this, null)
             }
         }
     }
@@ -147,6 +174,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        maybeDismissKeyguard(intent)
         handleIncomingSharedImage(intent)
         maybeShowTimerFired(intent)
         if (intent.action == Intent.ACTION_VOICE_COMMAND) {
@@ -331,23 +359,59 @@ private fun HistoryScreen(modifier: Modifier = Modifier) {
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(conversations, key = { it.id }) { conv ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier.fillMaxWidth().clickable { openId = conv.id },
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            conv.title.ifBlank { "Chat" },
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "${conv.messages.size} messages · ${relativeTime(conv.updatedAt)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                key(conv.id) {
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value != SwipeToDismissBoxValue.Settled) {
+                                ChatHistoryStore.delete(ctx, conv.id)
+                                conversations = ChatHistoryStore.list(ctx)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = true,
+                        enableDismissFromEndToStart = true,
+                        backgroundContent = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 4.dp)
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.error),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "Delete chat",
+                                    tint = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.padding(end = 24.dp),
+                                )
+                            }
+                        },
+                    ) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier.fillMaxWidth().clickable { openId = conv.id },
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    conv.title.ifBlank { "Chat" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${conv.messages.size} messages · ${relativeTime(conv.updatedAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }

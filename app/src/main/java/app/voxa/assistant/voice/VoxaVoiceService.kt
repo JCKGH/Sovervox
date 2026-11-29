@@ -142,10 +142,15 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
                         onOpenFull = {
                             // Plain startActivity, NOT startAssistantActivity: the assistant task
                             // dies with hide(), which would take the freshly opened app with it.
+                            val lockedNow = runCatching {
+                                this@VoxaSession.context
+                                    .getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+                            }.getOrDefault(false)
                             runCatching {
                                 this@VoxaSession.context.startActivity(
                                     Intent(this@VoxaSession.context, MainActivity::class.java).apply {
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                        if (lockedNow) putExtra(MainActivity.EXTRA_DISMISS_KEYGUARD, true)
                                     },
                                 )
                             }

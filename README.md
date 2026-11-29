@@ -1,26 +1,32 @@
-# Voxa Assistant
+# Sovervox
 
-Privacy-first native digital assistant for GrapheneOS and de-Googled Android.
+**Privacy-first, API-first native voice & screen assistant for GrapheneOS and de-Googled Android.**
 
-Voxa combines an **API-first AI brain** (Venice AI or any OpenAI-compatible server on your own network) with **on-device voice privacy** (local always-on wake word, local Parakeet STT, and local Kokoro/Kitten TTS via `sherpa-onnx`), native Android phone actions, screen-context Q&A, Home Assistant control, and Nextcloud CalDAV reminders.
+Sovervox pairs your choice of **OpenAI-compatible LLM** (Venice AI, or a local/self-hosted model on your own network) with **on-device voice privacy** — local always-on wake word, local Owner Voiceprint verification, local Parakeet STT, and local Kokoro/Kitten TTS via `sherpa-onnx` — plus native Android phone actions, smart-home control, encrypted notes, and strict lock-screen security.
 
-## Features
+## Key Features
 
-- **Default Digital Assistant & Screen Context**: System `VoiceInteractionService` overlay (corner swipe, long-press power, lock screen). Captures `AssistStructure` text and screenshots in RAM only, attached only when you opt in or ask about your screen.
-- **Direct OpenAI-Compatible AI Brain**: Speaks directly to Venice AI (with `disable_thinking` / `strip_thinking_response` and function calling) or any self-hosted OpenAI-compatible endpoint — no weak local LLM fallback.
-- **Always-On Local Wake Word**: Foreground service using `sherpa-onnx` open-vocabulary KWS (zipformer 3.3M) gated by Silero VAD with a 1-second pre-roll. Supports any custom wake phrase(s) encoded locally via SentencePiece (`bpe.model`). Audio never leaves your phone while waiting.
-- **On-Device Speech (Local STT & TTS)**: Downloadable, SHA-256-verified `Parakeet TDT 0.6B v3` (STT) and `Kokoro v1.0` / `Kitten Nano 0.8` (TTS) models, with automatic fallback to cloud/tailnet OpenAI-compatible STT/TTS or Android TTS.
-- **Strict Offline Fast-Path**: Handles unambiguous instant commands (`turn on flashlight`, `set a timer for 5 minutes`, `set an alarm for 7:30 am`, `pause music`) even without network connectivity.
-- **Mandatory On-Device Confirmation Cards**: Calls, SMS messages, and notification replies always pause on an explicit Cancel / Confirm card showing the recipient, phone number, and exact text. Emergency numbers always open the dialer (`ACTION_DIAL`).
-- **Native Integrations**:
-  - **Contacts & Calendars**: Android `ContactsContract` and `CalendarContract` (works seamlessly with DAVx5-synced Nextcloud CardDAV/CalDAV and Google Calendars).
-  - **Nextcloud Reminders**: Direct CalDAV `VTODO` (`PROPFIND` / `REPORT` / `PUT`) syncing directly with Tasks.org.
-  - **Clock**: Alarms and timers via standard `AlarmClock` intents (Google Clock or default Clock).
-  - **Maps**: Privacy-respecting OpenStreetMap Nominatim geocoding opening HERE WeGo (`here.directions://` with `geo:` fallback).
-  - **Home Assistant**: Direct REST API over HTTPS (works through Tailscale exit nodes).
-  - **Messages**: RAM-only `NotificationListenerService` buffer for reading and replying via Android `RemoteInput`.
-  - **Web Search**: Private SearXNG support or Venice web search.
-- **Security**: Hardware-backed Android Keystore AES-256-GCM secret storage, `allowBackup="false"`, HTTPS-only `network_security_config` (cleartext only on `127.0.0.1`/`localhost`).
+- **System Default Digital Assistant & Screen Context**: Native `VoiceInteractionService` bottom-sheet overlay (corner swipe, long-press power button, wake word, or lock screen). Screen text (`AssistStructure`) and screenshots stay in RAM only, are blocked by default on sensitive apps (password managers, banking, 2FA, private messaging), and are sent only when you ask.
+- **Direct OpenAI-Compatible AI Brain**: Connects directly to Venice AI (with `disable_thinking` / `strip_thinking_response` and native function calling) or any self-hosted OpenAI-compatible server — no weak local LLM pre-router getting in your way.
+- **Always-On Local Wake Word & Owner Voiceprint**:
+  - Local `sherpa-onnx` open-vocabulary zipformer KWS gated by Silero VAD. Audio never leaves your phone while waiting.
+  - Supports custom wake phrases (default *"Hey Sovervox"*) encoded locally via SentencePiece (`bpe.model`).
+  - Optional on-device **Owner Voiceprint** (NVIDIA TitaNet-Small) stored in hardware-backed Android Keystore so other voices don't wake your phone.
+- **On-Device Speech (Local STT & TTS)**: Downloadable, SHA-256-verified **Parakeet TDT 0.6B v3** (STT) and **Kokoro v1.0** / **Kitten Nano 0.8** (TTS) with automatic idle RAM release and optional cloud/tailnet STT/TTS fallback.
+- **Lock-Screen Privacy & Seamless Unlock-and-Resume**:
+  - Separate locked vs. unlocked conversation histories, muted by default when locked.
+  - Sensitive personal data (calendar, reminders, contacts, notes, notifications, calls/SMS, screen capture, and Home Assistant locks/covers/alarms) is gated while locked, with a one-tap **Unlock & Continue** banner that picks up right where you left off.
+- **Mandatory On-Device Confirmation Cards**: Calls, SMS messages, notification replies, and prompt-injection-tainted actions always pause on an explicit Cancel / Confirm card showing recipient, number, and exact text. Emergency numbers always open the dialer (`ACTION_DIAL`).
+- **Native & Self-Hosted Integrations**:
+  - **Contacts & Calendars**: Accent-folded & fuzzy contact matching (`ContactsContract`) and full `CalendarContract` CRUD (works with DAVx5-synced Nextcloud CardDAV/CalDAV).
+  - **Joplin Notes (with E2EE)**: Direct Joplin Server REST Sync API with pure-Kotlin **JED01 End-to-End Encryption** (AES-256-GCM + PBKDF2-SHA512) for both reading and writing encrypted notes, plus Nextcloud Notes, Joplin App Share, and private local notes options.
+  - **Nextcloud Reminders**: Direct CalDAV `VTODO` (`PROPFIND` / `REPORT` / `PUT`) syncing with Tasks.org.
+  - **Music & Podcasts**: Background playback via Media3 `MediaController` / `MediaBrowser` (Apple Music, AntennaPod subscription matching, and other audio players).
+  - **Home Assistant**: Direct REST API over HTTPS (works seamlessly over Tailscale).
+  - **Camera ("Look at this") & Weather**: Native camera capture for multimodal vision questions + Open-Meteo weather.
+  - **Clock, Maps & Device Controls**: Alarms/timers (`AlarmClock`), OpenStreetMap Nominatim + HERE WeGo routing, Do Not Disturb, volume, email drafts, and settings panels.
+  - **Messages & Web Search**: RAM-only `NotificationListenerService` buffer with `RemoteInput` replies; private SearXNG or Venice web search.
+- **Hardened Security**: Hardware-backed Android Keystore AES-256-GCM secret storage, `allowBackup="false"`, zero HTTP redirects on API clients, and HTTPS-only `network_security_config` (cleartext allowed only on `127.0.0.1`/`localhost`).
 
 ## Building from Source
 

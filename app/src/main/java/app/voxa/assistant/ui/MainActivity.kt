@@ -122,7 +122,10 @@ private fun MainShell(
             .fillMaxSize()
             .safeDrawingPadding(),
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+            ) {
                 NavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },
@@ -411,7 +414,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         }
         if (!isDefaultAssistantBound) {
             Text(
-                "Important: tap 'Set Default Asst' above and pick Voxa so the wake word can open the bottom sheet over any app.",
+                "Important: tap 'Set Default Asst' above and pick Sovervox so the wake word can open the bottom sheet over any app.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -419,7 +422,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         OutlinedTextField(
             value = cfg.wakePhrase,
             onValueChange = { cfg = cfg.copy(wakePhrase = it) },
-            label = { Text("Wake phrase(s), comma-separated (e.g. Hey Voxa, Hey Computer)") },
+            label = { Text("Wake phrase(s), comma-separated (e.g. Hey Sovervox, Hey Computer)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -470,7 +473,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             OutlinedButton(
                 onClick = {
                     val ok = VoxaVoiceInteractionService.instance?.showOverlay(fromKeyguard = false) == true
-                    statusText = if (ok) "Triggered system overlay." else "Voxa is not active as Default Digital Assistant yet."
+                    statusText = if (ok) "Triggered system overlay." else "Sovervox is not active as Default Digital Assistant yet."
                 },
                 modifier = Modifier.weight(1f),
             ) { Text("Test Overlay") }
@@ -503,7 +506,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 statusText = "Testing local voice '${selectedLocalVoice.label}'…"
                 scope.launch(Dispatchers.IO) {
                     val res = VoxaApp.instance.controller.speech.local.speak(
-                        text = "Hi, I'm Voxa. This is how I sound with ${selectedLocalVoice.label.substringBefore('—').trim()}.",
+                        text = "Hi, I'm Sovervox. This is how I sound with ${selectedLocalVoice.label.substringBefore('—').trim()}.",
                         speakerId = cfg.localTtsSpeakerId,
                         preferKitten = cfg.preferKittenTts,
                     )
@@ -1078,17 +1081,29 @@ private fun DropdownSelector(
 
 @Composable
 private fun InlineTestBanner(text: String, ok: Boolean?) {
-    val color = when (ok) {
+    val bg = when (ok) {
+        true -> MaterialTheme.colorScheme.secondaryContainer
+        false -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+        null -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val fg = when (ok) {
         true -> MaterialTheme.colorScheme.secondary
         false -> MaterialTheme.colorScheme.error
         null -> MaterialTheme.colorScheme.primary
     }
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = color,
-        fontWeight = FontWeight.Medium,
-    )
+    androidx.compose.material3.Surface(
+        color = bg,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = fg,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
 }
 
 @Composable

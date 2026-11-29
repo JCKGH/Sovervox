@@ -203,7 +203,7 @@ class WakeWordService : Service() {
     private fun listenLoop() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val cfg = ConfigStore.load(applicationContext)
-        val phrase = cfg.wakePhrase.ifBlank { "Hey Voxa" }
+        val phrase = cfg.wakePhrase.ifBlank { "Hey Sovervox" }
         // Build keyword lines including common phonetic/ASR variants so rare names like
         // "Hey Voxa" or "Hey Graphene" trigger reliably across accents and speakers.
         val variants = WakePhraseEncoder.expandVariants(phrase)
@@ -220,7 +220,7 @@ class WakeWordService : Service() {
         }.getOrDefault("")
 
         if (keywordLines.isBlank()) {
-            _lastError.value = "Could not encode wake phrase '$phrase'. Try plain English words like 'Hey Voxa'."
+            _lastError.value = "Could not encode wake phrase '$phrase'. Try plain English words like 'Hey Sovervox'."
             _statusDetail.value = "Invalid wake phrase"
             stopSelf()
             return
@@ -502,7 +502,7 @@ class WakeWordService : Service() {
             }
             runCatching { startActivity(launch) }
                 .onFailure {
-                    _lastError.value = "Wake heard, but Android blocked overlay. Set Voxa as Default Digital Assistant."
+                    _lastError.value = "Wake heard, but Android blocked overlay. Set Sovervox as Default Digital Assistant."
                     WakeWordService.resumeAfterTurn()
                 }
         }
@@ -529,8 +529,8 @@ class WakeWordService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Voxa listening locally")
-            .setContentText("Say \"${phrase.ifBlank { "Hey Voxa" }}\" — audio stays on device")
+            .setContentTitle("Sovervox listening locally")
+            .setContentText("Say \"${phrase.ifBlank { "Hey Sovervox" }}\" — audio stays on device")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .setOngoing(true)

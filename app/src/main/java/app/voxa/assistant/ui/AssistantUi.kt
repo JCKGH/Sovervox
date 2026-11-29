@@ -1,6 +1,13 @@
 package app.voxa.assistant.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +35,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -81,23 +92,86 @@ import app.voxa.assistant.assistant.ConfirmKind
 import app.voxa.assistant.assistant.PendingConfirmation
 import kotlinx.coroutines.delay
 
-private val VoxaDarkColors = darkColorScheme(
-    primary = Color(0xFF7CB2FF),
-    onPrimary = Color(0xFF0A1424),
-    secondary = Color(0xFF9AC5B0),
-    background = Color(0xFF0E1117),
-    surface = Color(0xFF151923),
-    surfaceVariant = Color(0xFF1D2330),
-    onBackground = Color(0xFFE6EBF5),
-    onSurface = Color(0xFFE6EBF5),
-    onSurfaceVariant = Color(0xFFA0AEC0),
-    error = Color(0xFFFF6B6B),
-    outline = Color(0xFF2B3445),
+private val SovervoxDarkColors = darkColorScheme(
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF06131F),
+    primaryContainer = Color(0xFF0E293D),
+    onPrimaryContainer = Color(0xFFBAE6FD),
+    secondary = Color(0xFF5EEAD4),
+    onSecondary = Color(0xFF05201C),
+    secondaryContainer = Color(0xFF0F2D2A),
+    onSecondaryContainer = Color(0xFFCCFBF1),
+    tertiary = Color(0xFF818CF8),
+    background = Color(0xFF080C14),
+    surface = Color(0xFF0F1521),
+    surfaceVariant = Color(0xFF172031),
+    onBackground = Color(0xFFEDF2FA),
+    onSurface = Color(0xFFEDF2FA),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF280909),
+    outline = Color(0xFF233046),
+    outlineVariant = Color(0xFF1A2436),
 )
 
 @Composable
 fun VoxaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = VoxaDarkColors, content = content)
+    MaterialTheme(colorScheme = SovervoxDarkColors, content = content)
+}
+
+/** Crisp Sovervox shield + animated waveform emblem for headers and empty states. */
+@Composable
+fun SovervoxEmblem(
+    active: Boolean = false,
+    sizeDp: Int = 26,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "sovervox_wave")
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+    val scale = if (active) pulse else 0.85f
+    Canvas(modifier = modifier.size(sizeDp.dp)) {
+        val w = size.width
+        val h = size.height
+        val grad = Brush.linearGradient(
+            colors = listOf(Color(0xFF5EEAD4), Color(0xFF38BDF8), Color(0xFF818CF8)),
+            start = Offset(0f, 0f),
+            end = Offset(w, h),
+        )
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.50f, h * 0.08f)
+            lineTo(w * 0.88f, h * 0.22f)
+            lineTo(w * 0.88f, h * 0.52f)
+            cubicTo(w * 0.88f, h * 0.74f, w * 0.71f, h * 0.88f, w * 0.50f, h * 0.94f)
+            cubicTo(w * 0.29f, h * 0.88f, w * 0.12f, h * 0.74f, w * 0.12f, h * 0.52f)
+            lineTo(w * 0.12f, h * 0.22f)
+            close()
+        }
+        drawPath(path = path, color = Color(0xFF111C2D))
+        drawPath(path = path, brush = grad, style = Stroke(width = w * 0.065f))
+
+        val bars = floatArrayOf(0.18f, 0.34f, 0.48f, 0.34f, 0.18f)
+        val xs = floatArrayOf(0.30f, 0.40f, 0.50f, 0.60f, 0.70f)
+        val cy = h * 0.51f
+        for (i in bars.indices) {
+            val factor = if (active && i % 2 == 1) (1.25f - scale * 0.45f) else scale
+            val half = (h * bars[i] * 0.5f) * factor
+            drawLine(
+                brush = grad,
+                start = Offset(w * xs[i], cy - half),
+                end = Offset(w * xs[i], cy + half),
+                strokeWidth = w * 0.068f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
 }
 
 @Composable
@@ -192,7 +266,24 @@ fun AssistantChatPane(
         }
     }
 
-    Column(modifier = modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+    Column(modifier = modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        if (compact) {
+            // Subtle bottom-sheet drag pill
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outline),
+                )
+            }
+        }
         // Header row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -200,27 +291,29 @@ fun AssistantChatPane(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                SovervoxEmblem(active = ui.listening || ui.busy || ui.speaking, sizeDp = 26)
+                Spacer(Modifier.width(9.dp))
                 Text(
-                    "Voxa",
+                    "Sovervox",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                ui.statusLine?.let { status ->
+                val pillText = ui.statusLine ?: if (ui.speaking) "Speaking…" else null
+                pillText?.let { status ->
                     Spacer(Modifier.width(10.dp))
-                    Text(
-                        status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                if (ui.speaking && ui.statusLine == null) {
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "Speaking…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
+                    Surface(
+                        color = if (ui.listening) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                        else MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ui.listening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -336,12 +429,28 @@ fun AssistantChatPane(
             ) {
                 if (ui.messages.isEmpty()) {
                     item {
-                        Text(
-                            "Tap the mic or type to ask Venice AI, control Home Assistant, add DAVx5 calendar events & Nextcloud reminders, route in HERE WeGo, or place confirmed calls/texts.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 4.dp),
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            SovervoxEmblem(active = ui.listening, sizeDp = 56)
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                "Private Voice & Screen Assistant",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Ask Venice AI or your local LLM, control Home Assistant, manage DAVx5 calendars, Nextcloud reminders, encrypted Joplin notes, music, podcasts, maps, and confirmed calls/texts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                        }
                     }
                 }
                 items(ui.messages, key = { it.id }) { msg ->
@@ -542,15 +651,20 @@ private fun ChatBubble(
 ) {
     val isUser = item.role == ChatRole.USER
     val bg = when (item.role) {
-        ChatRole.USER -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        ChatRole.USER -> MaterialTheme.colorScheme.primaryContainer
         ChatRole.ASSISTANT -> MaterialTheme.colorScheme.surfaceVariant
-        ChatRole.TOOL_NOTE -> Color(0xFF172721)
-        ChatRole.ERROR -> MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+        ChatRole.TOOL_NOTE -> Color(0xFF0F2623)
+        ChatRole.ERROR -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
     }
     val fg = when (item.role) {
         ChatRole.ERROR -> MaterialTheme.colorScheme.error
         ChatRole.TOOL_NOTE -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.onSurface
+    }
+    val bubbleShape = if (isUser) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 18.dp)
     }
     val linkColor = MaterialTheme.colorScheme.primary
 
@@ -560,8 +674,12 @@ private fun ChatBubble(
     ) {
         Surface(
             color = bg,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            shape = bubbleShape,
+            border = BorderStroke(
+                1.dp,
+                if (isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+            ),
             modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.94f),
         ) {
             SelectionContainer {

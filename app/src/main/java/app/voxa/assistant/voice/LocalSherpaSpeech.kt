@@ -17,6 +17,10 @@ import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import java.io.File
 
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
 data class LocalVoiceOption(
     val id: Int,
     val label: String,
@@ -39,6 +43,37 @@ class LocalSherpaSpeech(private val ctx: Context) {
 
     @Volatile
     private var stopFlag = false
+
+    // Release heavy ~900 MB local STT/TTS ONNX models after 12 minutes of inactivity so idle RAM drops
+    // from ~1 GB down to ~100 MB without impacting responsiveness during active conversations.
+    private val idleUnloadExec = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "sovervox-idle-unload").apply { isDaemon = true }
+    }
+    private var idleUnloadTask: ScheduledFuture<*>? = null
+    private val idleUnloadLock = Any()
+
+    private fun scheduleIdleUnload() {
+        synchronized(idleUnloadLock) {
+            idleUnloadTask?.cancel(false)
+            idleUnloadTask = idleUnloadExec.schedule(
+                {
+                    if (activeTrack == null) {
+                        synchronized(sttLock) {
+                            recognizer?.release()
+                            recognizer = null
+                        }
+                        synchronized(ttsLock) {
+                            tts?.release()
+                            tts = null
+                            ttsBundleLoaded = null
+                        }
+                    }
+                },
+                12L,
+                TimeUnit.MINUTES,
+            )
+        }
+    }
 
     fun isLocalSttReady(): Boolean = LocalModelManager.isInstalled(ctx, LocalVoiceBundle.STT_PARAKEET_V3)
 
@@ -99,6 +134,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
                 rec.getResult(stream).text.trim()
             } finally {
                 stream.release()
+                scheduleIdleUnload()
             }
         }
     }
@@ -186,6 +222,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
                     track.release()
                 }
                 if (activeTrack === track) activeTrack = null
+                scheduleIdleUnload()
             }
         }
     }

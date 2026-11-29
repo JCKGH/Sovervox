@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Voxa</string>
-    <string name="notification_listener_label">Voxa Message Reader</string>
+    <string name="app_name">Sovervox</string>
+    <string name="notification_listener_label">Sovervox Message Reader</string>
 </resources>

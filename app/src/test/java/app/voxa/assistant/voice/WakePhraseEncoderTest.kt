@@ -44,5 +44,8 @@ class WakePhraseEncoderTest {
     fun ttsStreamCallbackDeclaresExactJniInvokeSignature() {
         val method = TtsStreamCallback::class.java.getMethod("invoke", FloatArray::class.java)
         assertEquals(Int::class.javaObjectType, method.returnType)
+        val variants = WakePhraseEncoder.expandVariants("Hey Sovervox")
+        assertTrue(variants.any { it.equals("Hey Sovervox", ignoreCase = true) })
+        assertTrue(variants.any { it.contains("Soverbox", ignoreCase = true) })
     }
 }

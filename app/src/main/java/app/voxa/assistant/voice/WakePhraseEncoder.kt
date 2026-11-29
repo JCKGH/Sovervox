@@ -165,6 +165,12 @@ object WakePhraseEncoder {
         for (p in base) {
             out += p
             val low = p.lowercase()
+            if ("sovervox" in low) {
+                out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sover Vox")
+                out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Soverbox")
+                out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sovervax")
+                out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sover fox")
+            }
             if ("voxa" in low) {
                 out += p.replace(Regex("voxa", RegexOption.IGNORE_CASE), "Vaxa")
                 out += p.replace(Regex("voxa", RegexOption.IGNORE_CASE), "Boxa")

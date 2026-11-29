@@ -1,4 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#10131A" />
-</shape>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="10"
+                android:startY="6"
+                android:endX="98"
+                android:endY="102"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#0E1726" />
+                <item android:offset="0.55" android:color="#0A101C" />
+                <item android:offset="1.0" android:color="#070C14" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle radial ambient aura behind emblem -->
+    <path android:pathData="M54,18 A36,36 0 1,0 54,90 A36,36 0 1,0 54,18 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="50"
+                android:gradientRadius="38"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#2638BDF8" />
+                <item android:offset="0.6" android:color="#0E2DD4BF" />
+                <item android:offset="1.0" android:color="#000A101C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

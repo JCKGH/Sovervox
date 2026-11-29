@@ -96,8 +96,14 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     override fun onCreateContentView(): View {
         window?.setOnCancelListener { hide() }
         window?.window?.let { w ->
+            // SHOW_WHEN_LOCKED keeps the overlay above the keyguard, TURN_SCREEN_ON lights the panel
+            // when the session is started by the wake word while the device is dozing.
             @Suppress("DEPRECATION")
-            w.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            w.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            )
             @Suppress("DEPRECATION")
             w.setDecorFitsSystemWindows(false)
             @Suppress("DEPRECATION")
@@ -139,7 +145,13 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
-        window?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window?.window?.let { w ->
+            @Suppress("DEPRECATION")
+            w.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            )
+        }
         val preservePhoto = args?.getBoolean("voxa_preserve_photo", false) ?: false
         if (!preservePhoto) {
             controller.clearScreenContext()

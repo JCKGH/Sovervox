@@ -16,6 +16,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import app.voxa.assistant.VoxaApp
 import app.voxa.assistant.config.ConfigStore
@@ -38,6 +40,11 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * Design highlights:
  * - Zero audio leaves the phone while listening for the wake phrase.
+ * - One long-lived AudioRecord survives screen-off/on and lock/unlock: transitions only reset the
+ *   VAD/KWS stream state (recreating the recorder mid-utterance used to swallow the first phrase,
+ *   and a recorder opened while the panel is off comes back silenced on Android 14+).
+ * - On a trigger the display is woken through PowerManager.wakeUp() before the assist window is
+ *   created, so the overlay shows over the keyguard without the user touching the screen.
  * - Silero VAD gates the KWS model so CPU/battery stay low in quiet rooms, with a 1-second ring pre-roll
  *   so short leading words like "Hey" are never clipped.
  * - Pauses microphone capture immediately when Voxa's active voice turn starts (no dead-air recorder fight)
@@ -51,6 +58,8 @@ class WakeWordService : Service() {
         private const val CHUNK_SAMPLES = 512 // 32 ms (matches Silero VAD window)
         private const val PRE_ROLL_SAMPLES = SAMPLE_RATE // 1 second pre-roll
         private const val HANGOVER_SAMPLES = SAMPLE_RATE * 3 / 2 // 1.5 second hangover after speech
+        // Time for the panel to actually come up before the assist window is attached
+        private const val WAKE_DISPLAY_SETTLE_MS = 220L
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -97,9 +106,11 @@ class WakeWordService : Service() {
     private var stopFlag = false
     private var worker: Thread? = null
     private var wakeCpuLock: android.os.PowerManager.WakeLock? = null
+    private var screenWakeLock: android.os.PowerManager.WakeLock? = null
     private var screenReceiver: BroadcastReceiver? = null
+    /** Set by screen-transition broadcasts: reset VAD/KWS stream state but keep AudioRecord alive. */
     @Volatile
-    private var forceReopenRecorder = false
+    private var resetStreamRequested = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -147,6 +158,8 @@ class WakeWordService : Service() {
         worker = null
         unregisterScreenStateReceiver()
         releaseCpuWakeLock()
+        runCatching { screenWakeLock?.let { if (it.isHeld) it.release() } }
+        screenWakeLock = null
         _running.value = false
         _statusDetail.value = "Off"
         super.onDestroy()
@@ -175,12 +188,13 @@ class WakeWordService : Service() {
         if (screenReceiver != null) return
         val recv = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                        // Reset VAD/KWS stream cleanly on lock/unlock transitions so stale audio state never wedges wake detection
-                        forceReopenRecorder = true
-                    }
-                }
+                val action = intent?.action ?: return
+                // Only the KWS/VAD *stream* state is reset here. Tearing AudioRecord down on every
+                // screen transition (old behaviour) reopened the recorder exactly while the user was
+                // starting to speak — swallowing the first "Hey Sovervox" — and a recorder created
+                // while the panel is off comes back silenced on Android 14+.
+                resetStreamRequested = true
+                android.util.Log.d("VoxaWake", "Screen state changed ($action) — resetting KWS stream only, keeping AudioRecord open")
             }
         }
         val filter = android.content.IntentFilter().apply {
@@ -277,7 +291,7 @@ class WakeWordService : Service() {
             var seen = 0L
             var lastSpeech = Long.MIN_VALUE / 2
             var lastTriggerMs = 0L
-            var silencedSinceMs = 0L
+            var preferMic = false
 
             while (!stopFlag) {
                 if (pausedForTurn) {
@@ -286,6 +300,9 @@ class WakeWordService : Service() {
                     vad.reset()
                     preRoll.clear()
                     verifyBuffer.clear()
+                    // Stream is already torn down while paused, so a queued screen-transition reset must
+                    // not force another teardown the moment listening resumes (that ate the next phrase).
+                    resetStreamRequested = false
                     _statusDetail.value = "Paused during active turn"
                     Thread.sleep(80)
                     continue
@@ -297,10 +314,15 @@ class WakeWordService : Service() {
                     AudioFormat.ENCODING_PCM_16BIT,
                 ).coerceAtLeast(CHUNK_SAMPLES * 4)
 
-                val recorder = listOf(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    MediaRecorder.AudioSource.MIC,
-                ).firstNotNullOfOrNull { src ->
+                // VOICE_RECOGNITION gets the tuned voice path; MIC is the fallback (and is swapped in
+                // automatically when Android keeps silencing the voice-recognition stream).
+                val sources = if (preferMic) {
+                    listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                } else {
+                    listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
+                }
+                var usedSource = sources.first()
+                val recorder = sources.firstNotNullOfOrNull { src ->
                     runCatching {
                         val r = AudioRecord(
                             src,
@@ -309,7 +331,10 @@ class WakeWordService : Service() {
                             AudioFormat.ENCODING_PCM_16BIT,
                             maxOf(minBuf * 2, SAMPLE_RATE * 4),
                         )
-                        if (r.state == AudioRecord.STATE_INITIALIZED) r else {
+                        if (r.state == AudioRecord.STATE_INITIALIZED) {
+                            usedSource = src
+                            r
+                        } else {
                             r.release()
                             null
                         }
@@ -333,42 +358,93 @@ class WakeWordService : Service() {
                     _lastError.value = null
                     _statusDetail.value = "Listening for \"$phrase\""
                     var silencedLogged = false
+                    var silencedSinceMs = 0L
+                    var silencedEscalations = 0
+                    var zeroSinceMs = 0L
+                    var lastZeroRestartMs = 0L
+                    var readFailures = 0
                     var lastDiagMs = 0L
                     var peakRms = 0f
                     var streamOpenedAtMs = 0L
-                    forceReopenRecorder = false
+                    resetStreamRequested = false
+                    android.util.Log.i(
+                        "VoxaWake",
+                        "Recorder open: source=${sourceLabel(usedSource)} interactive=${isInteractive()} keyguard=${isKeyguardLocked()}",
+                    )
 
                     while (!stopFlag && !pausedForTurn) {
-                        if (forceReopenRecorder) {
-                            forceReopenRecorder = false
+                        if (resetStreamRequested) {
+                            resetStreamRequested = false
                             stream?.release()
                             stream = null
                             vad.reset()
-                            preRoll.clear()
-                            android.util.Log.d("VoxaWake", "Resetting AudioRecord/VAD after screen state transition")
-                            break
+                            // preRoll / verifyBuffer are deliberately kept: a phrase started just before
+                            // the screen transition stays complete instead of being clipped.
+                            android.util.Log.d("VoxaWake", "Reset KWS stream after screen transition (AudioRecord kept alive)")
                         }
                         val n = recorder.read(shortBuf, 0, shortBuf.size)
                         if (n <= 0) {
-                            android.util.Log.w("VoxaWake", "AudioRecord.read returned $n — reopening recorder")
+                            readFailures++
+                            android.util.Log.w("VoxaWake", "AudioRecord.read returned $n (failures=$readFailures) — reopening recorder")
+                            if (readFailures >= 2) {
+                                readFailures = 0
+                                preferMic = !preferMic
+                                android.util.Log.w("VoxaWake", "Repeated read failures — retrying with source=${sourceLabel(if (preferMic) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION)}")
+                            }
+                            Thread.sleep(150)
                             break
                         }
+                        readFailures = 0
 
                         val silenced = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
+                        val nowSilence = System.currentTimeMillis()
                         if (silenced) {
                             if (!silencedLogged) {
                                 silencedLogged = true
-                                silencedSinceMs = System.currentTimeMillis()
+                                silencedSinceMs = nowSilence
                                 _statusDetail.value = "Mic silenced by Android — auto-recovering…"
-                                android.util.Log.w("VoxaWake", "AudioRecord silenced by Android")
-                            } else if (System.currentTimeMillis() - silencedSinceMs > 3_000L) {
-                                silencedSinceMs = System.currentTimeMillis()
-                                break
+                                android.util.Log.w(
+                                    "VoxaWake",
+                                    "AudioRecord silenced by Android (source=${sourceLabel(usedSource)} interactive=${isInteractive()} keyguard=${isKeyguardLocked()})",
+                                )
+                            } else {
+                                when (MicSilenceRecovery.decide(nowSilence - silencedSinceMs, silencedEscalations)) {
+                                    MicSilenceRecovery.Action.WAIT -> Unit
+                                    MicSilenceRecovery.Action.SOFT_RESTART -> {
+                                        silencedSinceMs = nowSilence
+                                        silencedEscalations++
+                                        // Cheap recovery first: restart the running recorder instead of
+                                        // allocating a new AudioRecord (a fresh one starts silenced again).
+                                        android.util.Log.w("VoxaWake", "Mic still silenced — soft restart #$silencedEscalations")
+                                        runCatching { recorder.stop() }
+                                        stream?.release()
+                                        stream = null
+                                        vad.reset()
+                                        preRoll.clear()
+                                        runCatching { recorder.startRecording() }
+                                        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                                            android.util.Log.w("VoxaWake", "Soft restart failed — rebuilding recorder")
+                                            break
+                                        }
+                                    }
+                                    MicSilenceRecovery.Action.REBUILD_WITH_OTHER_SOURCE -> {
+                                        silencedSinceMs = nowSilence
+                                        preferMic = !preferMic
+                                        android.util.Log.w("VoxaWake", "Mic silenced twice — rebuilding recorder with source=${sourceLabel(if (preferMic) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION)}")
+                                        stream?.release()
+                                        stream = null
+                                        vad.reset()
+                                        Thread.sleep(300)
+                                        break
+                                    }
+                                }
                             }
                         } else if (silencedLogged) {
                             silencedLogged = false
                             silencedSinceMs = 0L
+                            silencedEscalations = 0
                             _statusDetail.value = "Listening for \"$phrase\""
+                            android.util.Log.i("VoxaWake", "Mic unsilenced — wake detection active again")
                         }
 
                         var sumSq = 0.0
@@ -379,6 +455,27 @@ class WakeWordService : Service() {
                         }
                         val rms = kotlin.math.sqrt(sumSq / n).toFloat()
                         if (rms > peakRms) peakRms = rms
+                        // A live mic never gives exact digital zero (there is always LSB noise). All-zero
+                        // samples mean the HAL is feeding us a dead/silenced stream even when Android
+                        // does not flag isClientSilenced — nudge it with a restart.
+                        val nowZero = System.currentTimeMillis()
+                        if (rms == 0f) {
+                            if (zeroSinceMs == 0L) zeroSinceMs = nowZero
+                            else if (nowZero - zeroSinceMs > 3_000L && nowZero - lastZeroRestartMs > 5_000L) {
+                                lastZeroRestartMs = nowZero
+                                zeroSinceMs = 0L
+                                android.util.Log.w("VoxaWake", "Mic stream delivering pure digital silence — restarting recorder")
+                                runCatching { recorder.stop() }
+                                stream?.release()
+                                stream = null
+                                vad.reset()
+                                preRoll.clear()
+                                runCatching { recorder.startRecording() }
+                                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) break
+                            }
+                        } else {
+                            zeroSinceMs = 0L
+                        }
                         // Pass clean, undistorted 16 kHz floats straight to Silero VAD & zipformer KWS.
                         // Frame-by-frame software AGC previously caused rapid gain pumping between
                         // 32 ms chunks and destroyed acoustic features for the keyword spotter.
@@ -420,7 +517,10 @@ class WakeWordService : Service() {
                             }
                             val nowLoopMs = System.currentTimeMillis()
                             if (triggered) {
-                                android.util.Log.i("VoxaWake", "KEYWORD TRIGGERED! phrase='$phrase'")
+                                android.util.Log.i(
+                                    "VoxaWake",
+                                    "KEYWORD TRIGGERED! phrase='$phrase' interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
+                                )
                                 val wakeAudio = verifyBuffer.snapshot()
                                 preRoll.clear()
                                 verifyBuffer.clear()
@@ -476,24 +576,24 @@ class WakeWordService : Service() {
     }
 
     private fun onWakeDetected() {
-        // Wake the screen briefly on lock screen so the overlay actually displays immediately
-        runCatching {
-            val pm = getSystemService(android.os.PowerManager::class.java)
-            @Suppress("DEPRECATION")
-            val wl = pm?.newWakeLock(
-                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                "voxa:wake_screen",
-            )
-            wl?.acquire(6_000L)
-        }
-        val locked = runCatching {
-            getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
-        }.getOrDefault(false)
+        // Turn the panel on *before* the assist window is created. showSession() while the display is
+        // dozing makes Android drop FLAG_TURN_SCREEN_ON, so the overlay stays invisible behind the
+        // keyguard and the user has to touch the screen and repeat the phrase.
+        val wasInteractive = isInteractive()
+        val locked = isKeyguardLocked()
+        if (!wasInteractive || locked) wakeScreen()
+
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        mainHandler.post {
+        val delay = if (wasInteractive) 0L else WAKE_DISPLAY_SETTLE_MS
+        mainHandler.postDelayed({
             val svc = VoxaVoiceInteractionService.instance
             if (svc != null && svc.showOverlay(fromKeyguard = locked, autoListen = true)) {
-                return@post
+                // Belt and braces: the panel must really be interactive once the window exists.
+                if (!isInteractive()) {
+                    wakeScreen()
+                    mainHandler.postDelayed({ if (!isInteractive()) wakeScreen() }, 350L)
+                }
+                return@postDelayed
             }
             // Fallback when Voxa is not yet bound as the system Default Digital Assistant
             val launch = Intent(applicationContext, MainActivity::class.java).apply {
@@ -505,7 +605,46 @@ class WakeWordService : Service() {
                     _lastError.value = "Wake heard, but Android blocked overlay. Set Sovervox as Default Digital Assistant."
                     WakeWordService.resumeAfterTurn()
                 }
+        }, delay)
+    }
+
+    private fun isInteractive(): Boolean =
+        runCatching { getSystemService(PowerManager::class.java)?.isInteractive ?: true }.getOrDefault(true)
+
+    private fun isKeyguardLocked(): Boolean =
+        runCatching { getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true }.getOrDefault(false)
+
+    /**
+     * Wakes the display with the supported PowerManager API (the deprecated SCREEN_BRIGHT_WAKE_LOCK
+     * constants are unreliable on Android 14+), then holds the panel awake briefly so the session
+     * window can attach; the session's own FLAG_KEEP_SCREEN_ON takes over after that.
+     */
+    private fun wakeScreen() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        // PowerManager.wakeUp() is the supported API for turning the panel on from a service, but this
+        // SDK stub jar does not export it, so call it reflectively; the wake lock below is the fallback.
+        runCatching {
+            PowerManager::class.java
+                .getMethod("wakeUp", Long::class.javaPrimitiveType, String::class.java)
+                .invoke(pm, SystemClock.uptimeMillis(), "voxa:wake_word")
+        }.onFailure { android.util.Log.w("VoxaWake", "PowerManager.wakeUp unavailable: ${it.message}") }
+        runCatching {
+            screenWakeLock?.let { if (it.isHeld) it.release() }
+            @Suppress("DEPRECATION")
+            screenWakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "voxa:wake_screen",
+            ).apply {
+                setReferenceCounted(false)
+                acquire(10_000L)
+            }
         }
+    }
+
+    private fun sourceLabel(src: Int): String = when (src) {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        else -> src.toString()
     }
 
     private fun createChannel() {
@@ -546,6 +685,26 @@ class WakeWordBootReceiver : BroadcastReceiver() {
                 WakeWordService.start(context.applicationContext)
             }
         }
+    }
+}
+
+/**
+ * Recovery ladder for Android silencing the wake-word recorder (`isClientSilenced`), which happens on
+ * Android 14+ after lock/screen-off handovers or when another client grabs the mic.
+ *
+ * Grace period first, then cheap in-place restarts of the same recorder, then a rebuild with the other
+ * AudioSource. Extracted so the ladder is unit-tested instead of buried in the capture loop.
+ */
+internal object MicSilenceRecovery {
+    const val GRACE_MS = 1_500L
+    const val MAX_SOFT_RESTARTS = 2
+
+    enum class Action { WAIT, SOFT_RESTART, REBUILD_WITH_OTHER_SOURCE }
+
+    fun decide(silencedForMs: Long, completedSoftRestarts: Int): Action = when {
+        silencedForMs < GRACE_MS -> Action.WAIT
+        completedSoftRestarts < MAX_SOFT_RESTARTS -> Action.SOFT_RESTART
+        else -> Action.REBUILD_WITH_OTHER_SOURCE
     }
 }
 

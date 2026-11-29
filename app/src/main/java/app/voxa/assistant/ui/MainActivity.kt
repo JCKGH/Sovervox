@@ -91,6 +91,11 @@ class MainActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
         val controller = VoxaApp.instance.controller
         val startVoice = intent?.action == Intent.ACTION_VOICE_COMMAND
+        if (startVoice) {
+            // Wake-word fallback path: appear over the keyguard and light the panel like the overlay does.
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         handleIncomingSharedImage(intent)
 
         setContent {

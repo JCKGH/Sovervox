@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.session.MediaBrowser
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -138,7 +139,12 @@ object MediaLauncher {
 
     /**
      * Plays a podcast episode (or resumes the queue when [query] is blank) in the configured podcast app.
-     * Search happens inside the app via Media3, so the podcast app does not need to come to the foreground.
+     *
+     * For a named podcast show or episode (e.g. "Joe Rogan Podcast"), AntennaPod's `onSetMediaItems`
+     * search only checks episode titles (`DBReader.searchFeedItems`), NOT show/subscription names!
+     * So we browse the app's MediaLibraryService `subscriptions` tree first via `MediaBrowser` to match
+     * subscribed show names (e.g. "The Joe Rogan Experience" matches "Joe Rogan Podcast"), pick its
+     * latest playable episode, and start playback — falling back to episode search & resume cleanly.
      */
     suspend fun playPodcast(
         ctx: Context,
@@ -151,6 +157,16 @@ object MediaLauncher {
         require(isInstalled(ctx, pkg)) { "$label is not installed." }
         val cleanQuery = query?.trim().orEmpty()
 
+        // 1. If a specific podcast show/episode was requested, browse MediaLibraryService first
+        //    so show names ("Joe Rogan Podcast" -> "The Joe Rogan Experience") work reliably!
+        if (cleanQuery.isNotEmpty()) {
+            val matched = playPodcastViaLibraryBrowse(ctx, pkg, cleanQuery)
+            if (matched != null) {
+                return@runCatching "Playing $matched on $label."
+            }
+        }
+
+        // 2. Direct Media3 controller search/resume (works for exact episode titles or empty-query resume)
         if (playViaController(ctx, pkg, cleanQuery)) {
             return@runCatching if (cleanQuery.isEmpty()) {
                 "Resuming $label."
@@ -158,13 +174,18 @@ object MediaLauncher {
                 "Playing \"$cleanQuery\" on $label."
             }
         }
-        if (launchPlayFromSearch(ctx, pkg, cleanQuery, null, null, null, "podcast", launch)) {
-            return@runCatching if (cleanQuery.isEmpty()) {
-                "Opened $label and resumed playback."
+
+        // 3. If a named podcast was requested and wasn't found in AntennaPod's library/search,
+        //    tell the user clearly instead of falsely claiming it started playing.
+        if (cleanQuery.isNotEmpty()) {
+            val opened = launchPlayFromSearch(ctx, pkg, cleanQuery, null, null, null, "podcast", launch)
+            return@runCatching if (opened) {
+                "Couldn't find an episode matching \"$cleanQuery\" in your $label subscriptions — opened $label so you can pick it."
             } else {
-                "Searching \"$cleanQuery\" in $label."
+                "Couldn't find \"$cleanQuery\" in your $label library or subscriptions."
             }
         }
+
         launchAndPressPlay(ctx, pkg, launch) ?: error("Could not start playback in $label.")
         "Opened $label and started playback."
     }
@@ -262,17 +283,17 @@ object MediaLauncher {
                     controller.play()
                 }
             }
-            // Wait up to ~2.5s for the remote player to actually begin buffering/playing;
-            // if it stays STATE_IDLE with no media item, return false so we fall back to the intent path.
+            // Wait up to ~3s for the remote player to actually begin buffering/playing.
+            // Note: checking `currentMediaItem != null` alone caused false positives on stale items
+            // when a search returned 0 results (e.g. AntennaPod kept its old item and stayed STATE_IDLE).
             var started = false
-            for (i in 0 until 10) {
+            for (i in 0 until 12) {
                 kotlinx.coroutines.delay(250)
                 val active = withContext(Dispatchers.Main.immediate) {
                     val ps = controller.playbackState
                     controller.isPlaying ||
                         ps == androidx.media3.common.Player.STATE_BUFFERING ||
-                        ps == androidx.media3.common.Player.STATE_READY ||
-                        controller.currentMediaItem != null
+                        (ps == androidx.media3.common.Player.STATE_READY && controller.playWhenReady)
                 }
                 if (active) {
                     started = true
@@ -284,6 +305,155 @@ object MediaLauncher {
             false
         } finally {
             withContext(Dispatchers.Main.immediate) { runCatching { controller.release() } }
+        }
+    }
+
+    /**
+     * Connects to a Media3 `MediaLibraryService` (like AntennaPod's `Media3PlaybackService`) via `MediaBrowser`,
+     * browses subscribed shows (`subscriptions`) and recent episodes (`episodes` / `queue`), fuzzy-matches
+     * the requested show/episode name (stripping filler words like "the" and "podcast"), and starts playback
+     * of the matching episode directly. Returns the matched title if playback actually began, or null.
+     */
+    private suspend fun playPodcastViaLibraryBrowse(ctx: Context, pkg: String, query: String): String? {
+        val service = findMediaService(ctx, pkg) ?: return null
+        val browser = connectBrowser(ctx, service) ?: return null
+        return try {
+            val queryTokens = tokenizePodcastQuery(query)
+            if (queryTokens.isEmpty()) return null
+
+            // 1. Check subscribed shows ("subscriptions" in AntennaPod)
+            val subs = getBrowserChildren(ctx, browser, "subscriptions")
+            val bestFeed = subs
+                .map { item -> item to scorePodcastTitle(queryTokens, item.mediaMetadata.title?.toString().orEmpty()) }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first
+
+            var targetEpisode: MediaItem? = null
+            var targetLabel: String? = null
+
+            if (bestFeed != null) {
+                val feedEpisodes = getBrowserChildren(ctx, browser, bestFeed.mediaId)
+                targetEpisode = feedEpisodes.firstOrNull { it.mediaMetadata.isPlayable != false }
+                val feedName = bestFeed.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: query
+                val epName = targetEpisode?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                targetLabel = if (epName != null) "\"$epName\" ($feedName)" else "\"$feedName\""
+            }
+
+            // 2. If no feed matched, check queue, continue_listening, downloads, and recent episodes
+            if (targetEpisode == null) {
+                val buckets = listOf("continue_listening", "queue", "downloads", "episodes")
+                var bestScore = 0
+                for (bucket in buckets) {
+                    val items = getBrowserChildren(ctx, browser, bucket)
+                    for (item in items) {
+                        val title = item.mediaMetadata.title?.toString().orEmpty()
+                        val artist = item.mediaMetadata.artist?.toString().orEmpty()
+                        val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
+                        val sc = scorePodcastTitle(queryTokens, "$title $artist $album")
+                        if (sc > bestScore) {
+                            bestScore = sc
+                            targetEpisode = item
+                            targetLabel = title.ifBlank { query }
+                        }
+                    }
+                    if (bestScore >= 80) break
+                }
+            }
+
+            val chosen = targetEpisode ?: return null
+            withContext(Dispatchers.Main.immediate) {
+                browser.setMediaItem(chosen)
+                browser.prepare()
+                browser.play()
+            }
+            // Wait up to 3.5s for playback to actually start
+            for (i in 0 until 14) {
+                kotlinx.coroutines.delay(250)
+                val playing = withContext(Dispatchers.Main.immediate) {
+                    val ps = browser.playbackState
+                    browser.isPlaying ||
+                        ps == androidx.media3.common.Player.STATE_BUFFERING ||
+                        (ps == androidx.media3.common.Player.STATE_READY && browser.playWhenReady)
+                }
+                if (playing) return targetLabel ?: query
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            withContext(Dispatchers.Main.immediate) { runCatching { browser.release() } }
+        }
+    }
+
+    internal fun tokenizePodcastQuery(raw: String): List<String> {
+        val stopWords = setOf("the", "a", "an", "podcast", "podcasts", "episode", "show", "latest", "newest", "new", "play", "of", "on", "antennapod")
+        val cleaned = raw.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() && it !in stopWords }
+        return cleaned.ifEmpty {
+            raw.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+        }
+    }
+
+    internal fun scorePodcastTitle(queryTokens: List<String>, candidateTitle: String): Int {
+        if (queryTokens.isEmpty() || candidateTitle.isBlank()) return 0
+        val candNorm = candidateTitle.lowercase().replace(Regex("[^a-z0-9\\s]"), " ")
+        val candTokens = candNorm.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (candTokens.isEmpty()) return 0
+        val joinedQuery = queryTokens.joinToString(" ")
+        if (candNorm.contains(joinedQuery)) return 100
+        var matched = 0
+        for (qt in queryTokens) {
+            if (candTokens.any { it == qt || it.startsWith(qt) || (qt.length >= 4 && it.contains(qt)) }) {
+                matched++
+            }
+        }
+        if (matched == 0) return 0
+        return if (matched == queryTokens.size) 90 else (matched * 70) / queryTokens.size
+    }
+
+    private suspend fun connectBrowser(ctx: Context, service: ComponentName): MediaBrowser? {
+        val token = SessionToken(ctx, service)
+        val future: ListenableFuture<MediaBrowser> = withContext(Dispatchers.Main.immediate) {
+            MediaBrowser.Builder(ctx, token).buildAsync()
+        }
+        return try {
+            withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    future.addListener(
+                        {
+                            val b = runCatching { future.get() }.getOrNull()
+                            if (cont.isActive) cont.resume(b)
+                        },
+                        ContextCompat.getMainExecutor(ctx),
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun getBrowserChildren(ctx: Context, browser: MediaBrowser, parentId: String): List<MediaItem> {
+        val future = withContext(Dispatchers.Main.immediate) {
+            browser.getChildren(parentId, 0, 100, null)
+        }
+        return try {
+            withTimeoutOrNull(2_500L) {
+                suspendCancellableCoroutine { cont ->
+                    future.addListener(
+                        {
+                            val items = runCatching { future.get()?.value?.toList() }.getOrNull().orEmpty()
+                            if (cont.isActive) cont.resume(items)
+                        },
+                        ContextCompat.getMainExecutor(ctx),
+                    )
+                }
+            }.orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
         }
     }
 

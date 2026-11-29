@@ -96,6 +96,10 @@ class WakeWordService : Service() {
     @Volatile
     private var stopFlag = false
     private var worker: Thread? = null
+    private var wakeCpuLock: android.os.PowerManager.WakeLock? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var forceReopenRecorder = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -120,6 +124,10 @@ class WakeWordService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Acquire a partial CPU wakelock so Android/Doze never freezes or starves the wake-word
+        // AudioRecord thread while the screen is off / locked (same pattern as Robot's Listener).
+        acquireCpuWakeLock()
+        registerScreenStateReceiver()
         // Always restart worker so updated wake phrase / sensitivity take effect immediately
         stopFlag = true
         worker?.interrupt()
@@ -137,9 +145,58 @@ class WakeWordService : Service() {
         stopFlag = true
         worker?.interrupt()
         worker = null
+        unregisterScreenStateReceiver()
+        releaseCpuWakeLock()
         _running.value = false
         _statusDetail.value = "Off"
         super.onDestroy()
+    }
+
+    private fun acquireCpuWakeLock() {
+        runCatching {
+            val existing = wakeCpuLock
+            if (existing?.isHeld == true) return
+            val pm = getSystemService(android.os.PowerManager::class.java) ?: return
+            wakeCpuLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "voxa:wake_listener").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        runCatching {
+            wakeCpuLock?.let { if (it.isHeld) it.release() }
+            wakeCpuLock = null
+        }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiver != null) return
+        val recv = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        // Reset VAD/KWS stream cleanly on lock/unlock transitions so stale audio state never wedges wake detection
+                        forceReopenRecorder = true
+                    }
+                }
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, recv, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            screenReceiver = recv
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
     }
 
     @SuppressLint("MissingPermission")
@@ -278,10 +335,24 @@ class WakeWordService : Service() {
                     var silencedLogged = false
                     var lastDiagMs = 0L
                     var peakRms = 0f
+                    var streamOpenedAtMs = 0L
+                    forceReopenRecorder = false
 
                     while (!stopFlag && !pausedForTurn) {
+                        if (forceReopenRecorder) {
+                            forceReopenRecorder = false
+                            stream?.release()
+                            stream = null
+                            vad.reset()
+                            preRoll.clear()
+                            android.util.Log.d("VoxaWake", "Resetting AudioRecord/VAD after screen state transition")
+                            break
+                        }
                         val n = recorder.read(shortBuf, 0, shortBuf.size)
-                        if (n <= 0) continue
+                        if (n <= 0) {
+                            android.util.Log.w("VoxaWake", "AudioRecord.read returned $n — reopening recorder")
+                            break
+                        }
 
                         val silenced = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
                         if (silenced) {
@@ -330,6 +401,7 @@ class WakeWordService : Service() {
 
                         if (speech && stream == null) {
                             stream = kws.createStream(keywordLines)
+                            streamOpenedAtMs = System.currentTimeMillis()
                             stream.acceptWaveform(preRoll.drain(), SAMPLE_RATE)
                         } else if (stream != null) {
                             stream.acceptWaveform(chunk, SAMPLE_RATE)
@@ -346,13 +418,13 @@ class WakeWordService : Service() {
                                     triggered = true
                                 }
                             }
+                            val nowLoopMs = System.currentTimeMillis()
                             if (triggered) {
                                 android.util.Log.i("VoxaWake", "KEYWORD TRIGGERED! phrase='$phrase'")
                                 val wakeAudio = verifyBuffer.snapshot()
                                 preRoll.clear()
                                 verifyBuffer.clear()
-                                val now = System.currentTimeMillis()
-                                if (now - lastTriggerMs > 2_000L) {
+                                if (nowLoopMs - lastTriggerMs > 2_000L) {
                                     // Optional local speaker verification (TitaNet-Small) so other people's voices don't wake your phone
                                     val liveCfg = ConfigStore.load(applicationContext)
                                     if (liveCfg.speakerVerificationEnabled) {
@@ -369,7 +441,7 @@ class WakeWordService : Service() {
                                             _statusDetail.value = "Owner verified (${"%.2f".format(score)})"
                                         }
                                     }
-                                    lastTriggerMs = now
+                                    lastTriggerMs = nowLoopMs
                                     pausedForTurn = true
                                     activeStream.release()
                                     stream = null
@@ -378,7 +450,9 @@ class WakeWordService : Service() {
                                     onWakeDetected()
                                     break
                                 }
-                            } else if (!speech && seen - lastSpeech > HANGOVER_SAMPLES) {
+                            } else if ((!speech && seen - lastSpeech > HANGOVER_SAMPLES) || (nowLoopMs - streamOpenedAtMs > 8_000L)) {
+                                // Also cap any single KWS stream at 8s so continuous room noise / TV
+                                // never lets the zipformer beam drift stale and ignore "Hey Voxa"!
                                 activeStream.release()
                                 stream = null
                             }

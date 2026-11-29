@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.MediaStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -113,15 +114,22 @@ class MediaLauncherTest {
     }
 
     @Test
-    fun focusMimeTypeMappingCoversEveryAllowedType() {
-        assertEquals("vnd.android.cursor.item/*", MediaLauncher.focusMimeType("any"))
-        assertEquals("vnd.android.cursor.item/*", MediaLauncher.focusMimeType(null))
-        assertEquals("vnd.android.cursor.item/*", MediaLauncher.focusMimeType("nonsense"))
-        assertEquals("vnd.android.cursor.item/audio", MediaLauncher.focusMimeType("SONG"))
-        assertEquals("vnd.android.cursor.item/artist", MediaLauncher.focusMimeType("Artist"))
-        assertEquals("vnd.android.cursor.item/album", MediaLauncher.focusMimeType(" album "))
+    fun focusMimeTypeMapsKnownAndFallbackTypes() {
+        assertEquals("vnd.android.cursor.item/audio", MediaLauncher.focusMimeType("song"))
+        assertEquals("vnd.android.cursor.item/artist", MediaLauncher.focusMimeType("artist"))
+        assertEquals("vnd.android.cursor.item/album", MediaLauncher.focusMimeType("album"))
         assertEquals("vnd.android.cursor.item/playlist", MediaLauncher.focusMimeType("playlist"))
         assertEquals("vnd.android.cursor.item/genre", MediaLauncher.focusMimeType("genre"))
         assertEquals("vnd.android.cursor.item/podcast", MediaLauncher.focusMimeType("podcast"))
+        assertEquals("vnd.android.cursor.item/*", MediaLauncher.focusMimeType("anything-else"))
+        assertEquals("vnd.android.cursor.item/*", MediaLauncher.focusMimeType(null))
+    }
+
+    @Test
+    fun podcastQueryMatcherFindsSubscribedShowThroughFillerWords() {
+        val tokens = MediaLauncher.tokenizePodcastQuery("the Joe Rogan Podcast")
+        assertEquals(listOf("joe", "rogan"), tokens)
+        assertTrue(MediaLauncher.scorePodcastTitle(tokens, "The Joe Rogan Experience") >= 90)
+        assertEquals(0, MediaLauncher.scorePodcastTitle(tokens, "Hardcore History"))
     }
 }

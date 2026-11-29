@@ -13,8 +13,8 @@ android {
         applicationId = 'app.voxa.assistant'
         minSdk = 34
         targetSdk = 36
-        versionCode = 16
-        versionName = '0.8.6'
+        versionCode = 17
+        versionName = '0.8.7'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -69,6 +69,12 @@ dependencies {
     // (e.g. AntennaPod's Media3PlaybackService) without pulling them to the foreground.
     implementation 'androidx.media3:media3-session:1.5.1'
     implementation 'androidx.media3:media3-common:1.5.1'
+
+    // CameraX: in-app single-tap shutter (zero temp files, no external camera app round-trip)
+    implementation 'androidx.camera:camera-core:1.4.2'
+    implementation 'androidx.camera:camera-camera2:1.4.2'
+    implementation 'androidx.camera:camera-lifecycle:1.4.2'
+    implementation 'androidx.camera:camera-view:1.4.2'
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20180813'

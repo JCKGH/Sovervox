@@ -219,12 +219,19 @@ class WakeWordService : Service() {
         // Build keyword lines including common phonetic/ASR variants so rare names like
         // "Hey Voxa" or "Hey Graphene" trigger reliably across accents and speakers.
         val variants = WakePhraseEncoder.expandVariants(phrase)
+        // Short 2-word wake phrases need a more responsive KWS frontier than long ones: tune the
+        // preset sensitivity down (and the keyword boost up) before handing it to sherpa-onnx.
+        val tuning = WakeTuning.forSensitivity(cfg.wakeSensitivity)
+        android.util.Log.i(
+            "VoxaWake",
+            "KWS tuning: sensitivity=${cfg.wakeSensitivity} threshold=${"%.3f".format(tuning.threshold)} boost=${"%.2f".format(tuning.boost)}",
+        )
         val keywordLines = runCatching {
             WakePhraseEncoder.buildKeywordLines(
                 assets = assets,
                 rawPhrases = variants.joinToString("\n"),
-                boost = 2.0f,
-                threshold = cfg.wakeSensitivity.coerceAtMost(0.25f),
+                boost = tuning.boost,
+                threshold = tuning.threshold,
             )
         }.onFailure { err ->
             _lastError.value = "Wake phrase encoding error: ${err.message}"
@@ -274,8 +281,8 @@ class WakeWordService : Service() {
                         numThreads = 2,
                     ),
                     keywordsFile = "kws/keywords.txt",
-                    keywordsScore = 2.0f,
-                    keywordsThreshold = cfg.wakeSensitivity.coerceAtMost(0.25f),
+                    keywordsScore = tuning.boost,
+                    keywordsThreshold = tuning.threshold,
                     numTrailingBlanks = 2,
                 ),
             )
@@ -505,11 +512,13 @@ class WakeWordService : Service() {
                         val activeStream = stream
                         if (activeStream != null) {
                             var triggered = false
+                            var triggeredKw = ""
                             while (kws.isReady(activeStream)) {
                                 kws.decode(activeStream)
                                 val kw = kws.getResult(activeStream).keyword
                                 if (kw.isNotBlank()) {
                                     kws.reset(activeStream)
+                                    triggeredKw = kw
                                     triggered = true
                                 }
                             }
@@ -517,7 +526,7 @@ class WakeWordService : Service() {
                             if (triggered) {
                                 android.util.Log.i(
                                     "VoxaWake",
-                                    "KEYWORD TRIGGERED! phrase='$phrase' interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
+                                    "KEYWORD TRIGGERED! phrase='$phrase' kw='$triggeredKw' interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
                                 )
                                 val wakeAudio = verifyBuffer.snapshot()
                                 preRoll.clear()
@@ -687,6 +696,43 @@ class WakeWordBootReceiver : BroadcastReceiver() {
                 WakeWordService.start(context.applicationContext)
             }
         }
+    }
+}
+
+/**
+ * Sensitivity → concrete KWS frontier for short 2-word wake phrases ("Hey Vox").
+ *
+ * The stored preset is scaled down before it reaches sherpa-onnx because a 2-word phrase produces a
+ * much weaker partial-phrase score than a long one, so the raw preset left clear utterances below the
+ * threshold (live Pixel logs: clear "Hey Vox" at rms=324..1082 never crossed 0.25f). If the owner
+ * voiceprint is enabled it still filters false positives afterwards, so the extra sensitivity is safe.
+ *
+ * Legacy saved values keep working: the threshold is scaled from whatever was stored, so 0.25 → 0.1875,
+ * 0.35 → 0.25, 0.18 → 0.135, and the result is clamped to 0.12..0.25 so no preset can go wild.
+ */
+internal object WakeTuning {
+    private const val SCALE = 0.75f
+    private const val MIN_THRESHOLD = 0.12f
+    private const val MAX_THRESHOLD = 0.25f
+    private const val DEFAULT_BOOST = 2.2f
+
+    internal data class Tuning(val threshold: Float, val boost: Float)
+
+    // High, Balanced (default), Strict — only the boost follows the nearest preset; the threshold is
+    // always scaled directly off the stored value so legacy saves convert predictably.
+    private val presets = listOf(
+        Tuning(0.14f, 2.3f),
+        Tuning(0.18f, 2.2f),
+        Tuning(0.25f, 2.0f),
+    )
+
+    fun forSensitivity(sensitivity: Float): Tuning {
+        if (!sensitivity.isFinite() || sensitivity <= 0f) return Tuning(0.18f * SCALE, DEFAULT_BOOST)
+        val boost = presets.minByOrNull { kotlin.math.abs(it.threshold - sensitivity) }?.boost ?: DEFAULT_BOOST
+        return Tuning(
+            threshold = (sensitivity * SCALE).coerceIn(MIN_THRESHOLD, MAX_THRESHOLD),
+            boost = boost,
+        )
     }
 }
 

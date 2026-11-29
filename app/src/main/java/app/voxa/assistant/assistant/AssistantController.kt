@@ -25,6 +25,7 @@ import app.voxa.assistant.system.ContactsHelper
 import app.voxa.assistant.system.DeviceActions
 import app.voxa.assistant.system.MediaLauncher
 import app.voxa.assistant.system.MessageBuffer
+import app.voxa.assistant.ui.QuickCaptureActivity
 import app.voxa.assistant.ui.TrampolineActivity
 import app.voxa.assistant.voice.SpeakerVerifier
 import app.voxa.assistant.voice.SpeechEngine
@@ -220,7 +221,7 @@ class AssistantController(private val appContext: Context) {
         when (pending.action) {
             UnlockResumeAction.TAKE_PHOTO -> {
                 // The photo itself will be the next user turn — do NOT submit a fake photo prompt.
-                runCatching { launchExternal(TrampolineActivity.cameraIntent(appContext, fromOverlay = pending.fromOverlay)) }
+                runCatching { launchExternal(QuickCaptureActivity.intent(appContext, fromOverlay = pending.fromOverlay)) }
                     .onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
             }
             UnlockResumeAction.PICK_PHOTO -> {
@@ -253,7 +254,7 @@ class AssistantController(private val appContext: Context) {
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
             return
         }
-        runCatching { launchExternal(TrampolineActivity.cameraIntent(appContext, fromOverlay = fromOverlay)) }
+        runCatching { launchExternal(QuickCaptureActivity.intent(appContext, fromOverlay = fromOverlay)) }
             .onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
     }
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug-only overlay: the shell user cannot start non-exported activities, so keep a debug build
+  smoke-testable with `adb shell am start -n app.voxa.assistant/.ui.QuickCaptureActivity`.
+  Release keeps android:exported="false" from the main manifest.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <activity
+            android:name=".ui.QuickCaptureActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+    </application>
+</manifest>

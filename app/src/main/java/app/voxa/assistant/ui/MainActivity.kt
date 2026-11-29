@@ -507,18 +507,18 @@ private fun SettingsScreen(
             },
         )
         val sensitivityOptions = listOf(
-            "High (easier to trigger, 0.18)" to 0.18f,
-            "Balanced (default, 0.25)" to 0.25f,
-            "Strict (fewer false triggers, 0.35)" to 0.35f,
+            "High (easiest trigger, 0.14)" to 0.14f,
+            "Balanced (default, 0.18)" to 0.18f,
+            "Strict (fewest false triggers, 0.25)" to 0.25f,
         )
         val currentSensLabel = sensitivityOptions.minByOrNull { kotlin.math.abs(it.second - cfg.wakeSensitivity) }?.first
-            ?: "Balanced (default, 0.25)"
+            ?: "Balanced (default, 0.18)"
         DropdownSelector(
             label = "Wake Word Sensitivity",
             selectedValue = currentSensLabel,
             options = sensitivityOptions.map { it.first },
             onSelect = { chosen ->
-                val v = sensitivityOptions.firstOrNull { it.first == chosen }?.second ?: 0.25f
+                val v = sensitivityOptions.firstOrNull { it.first == chosen }?.second ?: 0.18f
                 cfg = cfg.copy(wakeSensitivity = v)
                 ConfigStore.save(ctx, cfg)
                 if (cfg.wakeWordEnabled) WakeWordService.start(ctx)

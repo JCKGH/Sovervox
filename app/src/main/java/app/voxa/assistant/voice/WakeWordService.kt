@@ -187,14 +187,12 @@ class WakeWordService : Service() {
     private fun registerScreenStateReceiver() {
         if (screenReceiver != null) return
         val recv = object : BroadcastReceiver() {
+            // On screen-off / screen-on / unlock transitions we do NOT drop the KWS stream if speech
+            // is actively in progress; only log the state change so an utterance spoken right as the
+            // screen wakes/sleeps is never cut in half.
             override fun onReceive(context: Context?, intent: Intent?) {
                 val action = intent?.action ?: return
-                // Only the KWS/VAD *stream* state is reset here. Tearing AudioRecord down on every
-                // screen transition (old behaviour) reopened the recorder exactly while the user was
-                // starting to speak — swallowing the first "Hey Sovervox" — and a recorder created
-                // while the panel is off comes back silenced on Android 14+.
-                resetStreamRequested = true
-                android.util.Log.d("VoxaWake", "Screen state changed ($action) — resetting KWS stream only, keeping AudioRecord open")
+                android.util.Log.d("VoxaWake", "Screen state changed ($action) — keeping AudioRecord & KWS stream uninterrupted")
             }
         }
         val filter = android.content.IntentFilter().apply {
@@ -531,6 +529,10 @@ class WakeWordService : Service() {
                                         val verifier = VoxaApp.instance.controller.speakerVerifier
                                         if (verifier.isEnrolled() && verifier.isModelReady()) {
                                             val (ok, score) = verifier.verifySamples(wakeAudio)
+                                            android.util.Log.i(
+                                                "VoxaWake",
+                                                "Owner voiceprint check: ok=$ok score=${"%.3f".format(score)} audioSamples=${wakeAudio.size} keyguard=${isKeyguardLocked()}",
+                                            )
                                             if (!ok) {
                                                 _statusDetail.value = "Ignored non-owner voice (score ${"%.2f".format(score)})"
                                                 activeStream.release()

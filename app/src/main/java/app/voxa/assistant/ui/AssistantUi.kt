@@ -89,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -229,6 +230,8 @@ fun AssistantOverlaySheet(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        val sheetShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        val topBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -250,19 +253,48 @@ fun AssistantOverlaySheet(
                     interactionSource = remember { MutableInteractionSource() },
                     onClick = { lastInteractionMs = System.currentTimeMillis() },
                 ),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = sheetShape,
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
-            AssistantChatPane(
-                controller = controller,
-                onClose = onDismiss,
-                compact = true,
-                onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
-            )
+                    .drawWithContent {
+                        drawContent()
+                        // Draw subtle border ONLY along the top edge & top rounded corners so left, right,
+                        // and bottom edges merge seamlessly into the screen edges.
+                        val r = 22.dp.toPx()
+                        val stroke = 1.dp.toPx()
+                        val half = stroke / 2f
+                        val topPath = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(half, r)
+                            arcTo(
+                                rect = androidx.compose.ui.geometry.Rect(half, half, 2f * r, 2f * r),
+                                startAngleDegrees = 180f,
+                                sweepAngleDegrees = 90f,
+                                forceMoveTo = false,
+                            )
+                            lineTo(size.width - r, half)
+                            arcTo(
+                                rect = androidx.compose.ui.geometry.Rect(size.width - 2f * r, half, size.width - half, 2f * r),
+                                startAngleDegrees = 270f,
+                                sweepAngleDegrees = 90f,
+                                forceMoveTo = false,
+                            )
+                        }
+                        drawPath(path = topPath, color = topBorderColor, style = Stroke(width = stroke))
+                    },
+            ) {
+                AssistantChatPane(
+                    controller = controller,
+                    onClose = onDismiss,
+                    compact = true,
+                    onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                )
+            }
         }
     }
 }

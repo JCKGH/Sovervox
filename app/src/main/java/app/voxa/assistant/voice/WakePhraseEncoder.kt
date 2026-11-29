@@ -165,6 +165,14 @@ object WakePhraseEncoder {
         for (p in base) {
             out += p
             val low = p.lowercase()
+            if (Regex("\\bvox\\b", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+                out += p.replace(Regex("\\bvox\\b", RegexOption.IGNORE_CASE), "Box")
+                out += p.replace(Regex("\\bvox\\b", RegexOption.IGNORE_CASE), "Fox")
+                out += p.replace(Regex("\\bvox\\b", RegexOption.IGNORE_CASE), "Vocks")
+                out += p.replace(Regex("\\bvox\\b", RegexOption.IGNORE_CASE), "Vax")
+                out += p.replace(Regex("\\bvox\\b", RegexOption.IGNORE_CASE), "Walks")
+                out += p.replace(Regex("\\bvox\\b", RegexOption.IGNORE_CASE), "Folks")
+            }
             if ("sovervox" in low) {
                 out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sover Vox")
                 out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Soverbox")

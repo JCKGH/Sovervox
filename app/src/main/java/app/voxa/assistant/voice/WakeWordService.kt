@@ -308,10 +308,10 @@ class WakeWordService : Service() {
                         }
                         val rms = kotlin.math.sqrt(sumSq / n).toFloat()
                         if (rms > peakRms) peakRms = rms
-                        // Gentle software AGC boost for quiet/across-the-room speech (like phone on desk while locked)
-                        // without clipping loud close-up speech.
-                        val gain = if (rms in 18f..650f) (900f / rms).coerceIn(1f, 3.5f) else 1f
-                        val chunk = FloatArray(n) { idx -> (floatBuf[idx] * gain).coerceIn(-1f, 1f) }
+                        // Pass clean, undistorted 16 kHz floats straight to Silero VAD & zipformer KWS.
+                        // Frame-by-frame software AGC previously caused rapid gain pumping between
+                        // 32 ms chunks and destroyed acoustic features for the keyword spotter.
+                        val chunk = if (n == floatBuf.size) floatBuf.copyOf() else floatBuf.copyOf(n)
 
                         seen += n
                         vad.acceptWaveform(chunk)

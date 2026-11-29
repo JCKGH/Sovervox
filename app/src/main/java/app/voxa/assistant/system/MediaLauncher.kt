@@ -115,9 +115,15 @@ object MediaLauncher {
         val cleanQuery = query?.trim().orEmpty()
         val target = describeTarget(cleanQuery, artist, album, title)
 
+        // Try Media3 / MediaBrowser search first when the player exposes a MediaSessionService
+        // (Apple Music exposes MediaPlaybackService which supports RequestMetadata searchQuery
+        // cleanly without the UI Search-tab spinner bug).
         if (cleanQuery.isNotEmpty()) {
-            if (launchPlayFromSearch(ctx, pkg, cleanQuery, artist, album, title, focusType, launch)) {
+            if (playViaController(ctx, pkg, cleanQuery, artist, album, title, focusType)) {
                 return@runCatching "Playing $target on $label."
+            }
+            if (launchPlayFromSearch(ctx, pkg, cleanQuery, artist, album, title, focusType, launch)) {
+                return@runCatching "Opened $label to play $target."
             }
         } else {
             // "Play music": resume inside the app first so we don't yank it to the foreground.
@@ -219,7 +225,15 @@ object MediaLauncher {
      * Binds a `MediaController` and asks it to play [query] (or to resume when blank).
      * Returns false when the app exposes no Media3/MediaBrowser service, times out, or rejects the request.
      */
-    private suspend fun playViaController(ctx: Context, pkg: String, query: String): Boolean {
+    private suspend fun playViaController(
+        ctx: Context,
+        pkg: String,
+        query: String,
+        artist: String? = null,
+        album: String? = null,
+        title: String? = null,
+        focusType: String? = null,
+    ): Boolean {
         val service = findMediaService(ctx, pkg) ?: return false
         val controller = connectController(ctx, service) ?: return false
         return try {
@@ -228,9 +242,19 @@ object MediaLauncher {
                     controller.prepare()
                     controller.play()
                 } else {
+                    val extras = android.os.Bundle().apply {
+                        putString(android.app.SearchManager.QUERY, query)
+                        putString(MediaStore.EXTRA_MEDIA_FOCUS, focusMimeType(focusType))
+                        artist?.trim()?.takeIf { it.isNotEmpty() }?.let { putString(MediaStore.EXTRA_MEDIA_ARTIST, it) }
+                        album?.trim()?.takeIf { it.isNotEmpty() }?.let { putString(MediaStore.EXTRA_MEDIA_ALBUM, it) }
+                        title?.trim()?.takeIf { it.isNotEmpty() }?.let { putString(MediaStore.EXTRA_MEDIA_TITLE, it) }
+                    }
                     val item = MediaItem.Builder()
                         .setRequestMetadata(
-                            MediaItem.RequestMetadata.Builder().setSearchQuery(query).build(),
+                            MediaItem.RequestMetadata.Builder()
+                                .setSearchQuery(query)
+                                .setExtras(extras)
+                                .build(),
                         )
                         .build()
                     controller.setMediaItem(item)
@@ -238,10 +262,24 @@ object MediaLauncher {
                     controller.play()
                 }
             }
-            // Give the remote Media3/MediaBrowser service a brief window to execute async search
-            // and start playback before releasing our MediaController binding.
-            kotlinx.coroutines.delay(900)
-            true
+            // Wait up to ~2.5s for the remote player to actually begin buffering/playing;
+            // if it stays STATE_IDLE with no media item, return false so we fall back to the intent path.
+            var started = false
+            for (i in 0 until 10) {
+                kotlinx.coroutines.delay(250)
+                val active = withContext(Dispatchers.Main.immediate) {
+                    val ps = controller.playbackState
+                    controller.isPlaying ||
+                        ps == androidx.media3.common.Player.STATE_BUFFERING ||
+                        ps == androidx.media3.common.Player.STATE_READY ||
+                        controller.currentMediaItem != null
+                }
+                if (active) {
+                    started = true
+                    break
+                }
+            }
+            started
         } catch (_: Throwable) {
             false
         } finally {

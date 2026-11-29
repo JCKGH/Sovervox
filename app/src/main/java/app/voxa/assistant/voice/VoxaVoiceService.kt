@@ -48,10 +48,15 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
         showOverlay(fromKeyguard = true, autoListen = true)
     }
 
-    fun showOverlay(fromKeyguard: Boolean = false, autoListen: Boolean = true): Boolean = runCatching {
+    fun showOverlay(
+        fromKeyguard: Boolean = false,
+        autoListen: Boolean = true,
+        preservePhoto: Boolean = false,
+    ): Boolean = runCatching {
         val args = Bundle().apply {
             putBoolean("voxa_keyguard", fromKeyguard)
             putBoolean("voxa_auto_listen", autoListen)
+            putBoolean("voxa_preserve_photo", preservePhoto)
         }
         showSession(
             args,
@@ -135,7 +140,10 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
         super.onShow(args, showFlags)
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         window?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        controller.clearScreenContext()
+        val preservePhoto = args?.getBoolean("voxa_preserve_photo", false) ?: false
+        if (!preservePhoto) {
+            controller.clearScreenContext()
+        }
         controller.refreshVoiceOutputState()
         val autoListen = args?.getBoolean("voxa_auto_listen", true) ?: true
         if (autoListen && controller.speech.hasRecordPermission()) {
@@ -155,7 +163,8 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
         window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.setIntentLauncher(null)
         controller.stopCurrent()
-        controller.clearScreenContext()
+        // Keep any explicitly attached camera/gallery photo across hide so it survives capture handoff
+        controller.clearScreenContext(keepAttachedPhoto = true)
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
             lifecycleRegistry.currentState = Lifecycle.State.CREATED
         }

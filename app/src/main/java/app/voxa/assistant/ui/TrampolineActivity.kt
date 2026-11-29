@@ -108,11 +108,22 @@ class TrampolineActivity : ComponentActivity() {
 
     private fun returnToCaller(autoListen: Boolean) {
         if (launchedFromOverlay) {
-            val reopened = app.voxa.assistant.voice.VoxaVoiceInteractionService.instance?.showOverlay(
-                fromKeyguard = false,
-                autoListen = autoListen,
-            ) == true
-            if (reopened) return
+            // Finish TrampolineActivity first so Android returns to whatever app/home screen was
+            // underneath, then pop the overlay right back up over that screen with the photo intact!
+            val svc = app.voxa.assistant.voice.VoxaVoiceInteractionService.instance
+            if (svc != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    {
+                        svc.showOverlay(
+                            fromKeyguard = false,
+                            autoListen = autoListen,
+                            preservePhoto = true,
+                        )
+                    },
+                    180L,
+                )
+                return
+            }
         }
         // Bring MainActivity right back to the front immediately when launched from the full app
         // (or if the overlay service isn't bound).

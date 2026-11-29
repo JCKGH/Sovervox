@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,7 +40,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -349,8 +352,8 @@ fun AssistantChatPane(
             }
         }
 
-        // Screen / camera context chip (only visible when unlocked)
-        if (ui.screenAvailable && !ui.isDeviceLocked) {
+        // Screen context chip (only visible for live screen capture when unlocked — attached photos show as a thumbnail in the composer!)
+        if (ui.screenAvailable && !ui.hasAttachedPhoto && !ui.isDeviceLocked) {
             Spacer(Modifier.height(4.dp))
             FilterChip(
                 selected = ui.includeScreenOnNextTurn,
@@ -360,14 +363,13 @@ fun AssistantChatPane(
                 },
                 leadingIcon = {
                     Icon(
-                        if (ui.hasAttachedPhoto) Icons.Default.CameraAlt else Icons.Default.ScreenshotMonitor,
+                        Icons.Default.ScreenshotMonitor,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                 },
                 label = {
                     val labelText = when {
-                        ui.hasAttachedPhoto -> if (ui.includeScreenOnNextTurn) "Camera photo attached for next question" else "Attach camera photo"
                         ui.screenBlockedByDenylist && !ui.includeScreenOnNextTurn -> "Protected app — tap to explicitly share screen"
                         ui.includeScreenOnNextTurn -> "Screen attached for next question" + (ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty())
                         else -> "Ask about this screen" + (ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty())
@@ -486,6 +488,48 @@ fun AssistantChatPane(
         // Hide the overlay while taking/picking a photo so it never covers the camera shutter button!
         val dismissOverlay: () -> Unit = {
             if (compact) onClose?.invoke()
+        }
+        // Thumbnail preview of attached photo right above the chat box (like modern AI apps)
+        ui.attachedPhoto?.let { bmp ->
+            val img = remember(bmp) { bmp.asImageBitmap() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.size(64.dp)) {
+                    Image(
+                        bitmap = img,
+                        contentDescription = "Attached photo preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp)),
+                    )
+                    Surface(
+                        onClick = {
+                            onUserInteraction()
+                            controller.removeAttachedPhoto()
+                        },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .size(20.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove photo",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
         // Composer + Attach Photo (inline popup anchored right above button) + Voice Output Toggle + Mic/Send button
         var attachMenuOpen by remember { mutableStateOf(false) }
@@ -739,6 +783,19 @@ private fun ChatBubble(
         ) {
             SelectionContainer {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    item.photoPreview?.let { bmp ->
+                        val img = remember(bmp) { bmp.asImageBitmap() }
+                        Image(
+                            bitmap = img,
+                            contentDescription = "Sent photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     if (item.attachedScreen) {
                         Text(
                             "Screen context included",

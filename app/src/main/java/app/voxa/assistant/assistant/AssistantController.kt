@@ -55,6 +55,7 @@ data class ChatItem(
     val role: ChatRole,
     val text: String,
     val attachedScreen: Boolean = false,
+    val photoPreview: Bitmap? = null,
 )
 
 enum class ConfirmKind { CALL, SMS, REPLY_MESSAGE, SECURITY_ACTION }
@@ -98,6 +99,7 @@ data class AssistantUiState(
     val screenBlockedByDenylist: Boolean = false,
     val includeScreenOnNextTurn: Boolean = false,
     val hasAttachedPhoto: Boolean = false,
+    val attachedPhoto: Bitmap? = null,
     val screenPackage: String? = null,
 )
 
@@ -251,8 +253,15 @@ class AssistantController(private val appContext: Context) {
                 screenBlockedByDenylist = false,
                 includeScreenOnNextTurn = true,
                 hasAttachedPhoto = true,
+                attachedPhoto = bmp,
                 screenPackage = label,
             )
+        }
+    }
+
+    fun removeAttachedPhoto() {
+        if (screenSnapshot.isCameraPhoto) {
+            clearScreenContext(keepAttachedPhoto = false)
         }
     }
 
@@ -279,6 +288,8 @@ class AssistantController(private val appContext: Context) {
 
     fun setScreenText(text: String?, pkg: String?) {
         if (isDeviceLocked()) return
+        // Never overwrite an explicitly attached camera/gallery photo with background screen text!
+        if (screenSnapshot.isCameraPhoto) return
         val clean = text?.trim()?.take(8_000)?.takeIf { it.isNotEmpty() }
         val resolvedPkg = pkg ?: screenSnapshot.packageName
         val sensitive = SecurityPolicy.isSensitiveScreenPackage(resolvedPkg)
@@ -289,12 +300,15 @@ class AssistantController(private val appContext: Context) {
                 screenBlockedByDenylist = sensitive,
                 screenPackage = screenSnapshot.packageName,
                 hasAttachedPhoto = false,
+                attachedPhoto = null,
             )
         }
     }
 
     fun setScreenshot(bmp: Bitmap?) {
         if (isDeviceLocked()) return
+        // Never overwrite an explicitly attached camera/gallery photo with an assist screenshot!
+        if (screenSnapshot.isCameraPhoto) return
         val sensitive = SecurityPolicy.isSensitiveScreenPackage(screenSnapshot.packageName)
         screenSnapshot = screenSnapshot.copy(screenshot = bmp, isCameraPhoto = false)
         _state.update {
@@ -306,7 +320,8 @@ class AssistantController(private val appContext: Context) {
         }
     }
 
-    fun clearScreenContext() {
+    fun clearScreenContext(keepAttachedPhoto: Boolean = false) {
+        if (keepAttachedPhoto && screenSnapshot.isCameraPhoto) return
         screenSnapshot = ScreenContextSnapshot()
         _state.update {
             it.copy(
@@ -314,6 +329,7 @@ class AssistantController(private val appContext: Context) {
                 screenBlockedByDenylist = false,
                 includeScreenOnNextTurn = false,
                 hasAttachedPhoto = false,
+                attachedPhoto = null,
                 screenPackage = null,
             )
         }
@@ -518,13 +534,15 @@ class AssistantController(private val appContext: Context) {
             markSessionTainted(lockedNow)
         }
 
-        appendItem(ChatRole.USER, userText, attachedScreen = wantsScreen, locked = lockedNow)
+        val sentPhoto = if (wantsScreen && screenSnapshot.isCameraPhoto) screenSnapshot.screenshot else null
+        appendItem(ChatRole.USER, userText, attachedScreen = wantsScreen && sentPhoto == null, photoPreview = sentPhoto, locked = lockedNow)
         _state.update {
             it.copy(
                 busy = true,
                 statusLine = "Thinking…",
                 includeScreenOnNextTurn = false,
                 hasAttachedPhoto = false,
+                attachedPhoto = null,
                 pendingUnlock = null,
             )
         }
@@ -1371,8 +1389,14 @@ class AssistantController(private val appContext: Context) {
         }
     }
 
-    private fun appendItem(role: ChatRole, text: String, attachedScreen: Boolean = false, locked: Boolean = isDeviceLocked()) {
-        val item = ChatItem(role = role, text = text, attachedScreen = attachedScreen)
+    private fun appendItem(
+        role: ChatRole,
+        text: String,
+        attachedScreen: Boolean = false,
+        photoPreview: Bitmap? = null,
+        locked: Boolean = isDeviceLocked(),
+    ) {
+        val item = ChatItem(role = role, text = text, attachedScreen = attachedScreen, photoPreview = photoPreview)
         val bucket = if (locked) lockedUiMessages else unlockedUiMessages
         bucket += item
         _state.update { it.copy(messages = bucket.toList()) }

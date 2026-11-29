@@ -311,7 +311,7 @@ class WakeWordService : Service() {
                         val st = runCatching { VoxaApp.instance.controller.state.value }.getOrNull()
                         val stillBusy = st != null && (st.busy || st.listening || st.speaking ||
                             st.pendingConfirmation != null || st.pendingUnlock != null)
-                        if (!stillBusy) {
+                        if (!stillBusy && !VoxaVoiceInteractionService.sessionVisible) {
                             android.util.Log.w("VoxaWake", "Wake listener was left paused with no active turn — resuming")
                             pausedForTurn = false
                             pausedSince = 0L

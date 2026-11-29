@@ -239,7 +239,7 @@ fun AssistantOverlaySheet(
             val latest = controller.state.value
             val busyNow = latest.busy || latest.listening || latest.speaking ||
                 latest.pendingConfirmation != null || latest.pendingUnlock != null
-            if (!busyNow && System.currentTimeMillis() - lastInteractionMs >= 45_000L) {
+            if (!busyNow && System.currentTimeMillis() - lastInteractionMs >= 30_000L) {
                 onDismiss()
                 return@LaunchedEffect
             }

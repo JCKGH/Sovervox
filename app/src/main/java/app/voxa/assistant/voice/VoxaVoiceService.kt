@@ -69,6 +69,10 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
     companion object {
         @Volatile
         var instance: VoxaVoiceInteractionService? = null
+
+        /** True while any assistant sheet window is on screen; the wake listener stays paused then. */
+        @Volatile
+        var sessionVisible: Boolean = false
     }
 }
 
@@ -166,6 +170,7 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        VoxaVoiceInteractionService.sessionVisible = true
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         window?.window?.let { w ->
             @Suppress("DEPRECATION")
@@ -202,6 +207,7 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     }
 
     override fun onHide() {
+        VoxaVoiceInteractionService.sessionVisible = false
         window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.setIntentLauncher(null)
         controller.exitCameraMode()
@@ -218,6 +224,7 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     }
 
     override fun onDestroy() {
+        VoxaVoiceInteractionService.sessionVisible = false
         controller.clearScreenContext()
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         super.onDestroy()

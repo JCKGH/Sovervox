@@ -13,8 +13,8 @@ android {
         applicationId = 'app.voxa.assistant'
         minSdk = 34
         targetSdk = 36
-        versionCode = 23
-        versionName = '0.8.13'
+        versionCode = 24
+        versionName = '0.8.14'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
 

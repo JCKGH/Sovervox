@@ -592,8 +592,12 @@ class AssistantController(private val appContext: Context) {
 
     private fun speakIfAllowed(cfg: VoxaConfig, apiKey: String?, text: String, followUpEligible: Boolean = false) {
         if (!_state.value.voiceOutputEnabled) {
-            // Nothing will be spoken, so nothing else will release the wake listener for this turn.
-            WakeWordService.resumeAfterTurn()
+            // Nothing will be spoken, so nothing else releases the wake listener for this turn.
+            // While the sheet is still on screen the listener stays paused (it used to contend with
+            // the recognizer for the mic and made the next locked wake unreliable); onHide resumes.
+            if (!app.voxa.assistant.voice.VoxaVoiceInteractionService.sessionVisible) {
+                WakeWordService.resumeAfterTurn()
+            }
             if (followUpEligible && cfg.followUpConversationMode && speech.hasRecordPermission()) {
                 scope.launch { startVoiceTurn() }
             }

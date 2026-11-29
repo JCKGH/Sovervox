@@ -93,6 +93,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
@@ -278,12 +280,28 @@ fun AssistantOverlaySheet(
         val bottomInsetPx = (imeBottomPx + rootOffsetY).coerceAtLeast(0)
         val bottomInset = with(density) { bottomInsetPx.toDp() }
         val innerNavInset = with(density) { (if (imeBottomPx > 0) 0 else navBottomPx).toDp() }
-        val sheetShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        val surfaceColor = MaterialTheme.colorScheme.surface
+        // Square the top corners off as the sheet is dragged open so it reads as growing into the
+        // full app instead of a small card being flicked upward.
+        val openProgress = (-dragOffsetPx / openThresholdPx).coerceIn(0f, 1f)
+        val sheetShape = RoundedCornerShape(topStart = 22.dp * (1f - openProgress), topEnd = 22.dp * (1f - openProgress))
         val topBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
+                // Fill the strip revealed underneath while dragging upwards with the sheet colour,
+                // otherwise the scrimmed app shows through and it looks like the card is sliding.
+                .drawBehind {
+                    val gap = (-dragOffsetPx).coerceAtLeast(0f)
+                    if (gap > 0f) {
+                        drawRect(
+                            color = surfaceColor,
+                            topLeft = Offset(0f, size.height),
+                            size = Size(size.width, gap),
+                        )
+                    }
+                }
                 .padding(bottom = bottomInset)
                 .statusBarsPadding()
                 .displayCutoutPadding()
@@ -303,7 +321,7 @@ fun AssistantOverlaySheet(
                     onClick = { lastInteractionMs = System.currentTimeMillis() },
                 ),
             shape = sheetShape,
-            color = MaterialTheme.colorScheme.surface,
+            color = surfaceColor,
         ) {
             Box(
                 modifier = Modifier

@@ -6,21 +6,24 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -81,12 +84,24 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        window.isNavigationBarContrastEnforced = false
+        window.isStatusBarContrastEnforced = false
         val controller = VoxaApp.instance.controller
         val startVoice = intent?.action == Intent.ACTION_VOICE_COMMAND
 
         setContent {
-            VoxaTheme {
-                MainShell(controller = controller, autoStartVoice = startVoice)
+            var useDynamicColors by remember { mutableStateOf(ConfigStore.load(this).useDynamicColors) }
+            VoxaTheme(useDynamicColors = useDynamicColors) {
+                MainShell(
+                    controller = controller,
+                    autoStartVoice = startVoice,
+                    useDynamicColors = useDynamicColors,
+                    onDynamicColorsChanged = { useDynamicColors = it },
+                )
             }
         }
     }
@@ -109,6 +124,8 @@ class MainActivity : ComponentActivity() {
 private fun MainShell(
     controller: app.voxa.assistant.assistant.AssistantController,
     autoStartVoice: Boolean,
+    useDynamicColors: Boolean,
+    onDynamicColorsChanged: (Boolean) -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var startedVoice by remember { mutableStateOf(false) }
@@ -118,9 +135,8 @@ private fun MainShell(
     }
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding(),
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -146,20 +162,30 @@ private fun MainShell(
                 controller = controller,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(inner)
+                    .padding(bottom = inner.calculateBottomPadding())
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
                     .imePadding(),
             )
             1 -> SettingsScreen(
+                useDynamicColors = useDynamicColors,
+                onDynamicColorsChanged = onDynamicColorsChanged,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(inner),
+                    .padding(bottom = inner.calculateBottomPadding())
+                    .statusBarsPadding()
+                    .displayCutoutPadding(),
             )
         }
     }
 }
 
 @Composable
-private fun SettingsScreen(modifier: Modifier = Modifier) {
+private fun SettingsScreen(
+    useDynamicColors: Boolean,
+    onDynamicColorsChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var cfg by remember { mutableStateOf(ConfigStore.load(ctx)) }
@@ -349,13 +375,29 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 Text("Battery / App Info")
             }
         }
+        val assistTextOn = runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_structure_enabled", 0) == 1 }.getOrDefault(false)
+        val assistShotOn = runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_screenshot_enabled", 0) == 1 }.getOrDefault(false)
+        if (!assistTextOn || !assistShotOn) {
+            InlineTestBanner(
+                text = "Screen reading is off in Android settings. Tap 'Set Default Asst' above and turn on 'Use text from screen' and 'Use screenshot'.",
+                ok = null,
+            )
+        }
 
         HorizontalDivider()
-        Text("AI Brain (Venice AI / OpenAI-Compatible)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        ToggleRow("Match system colors (Material You dynamic theme)", useDynamicColors) { enabled ->
+            cfg = cfg.copy(useDynamicColors = enabled)
+            ConfigStore.save(ctx, cfg)
+            onDynamicColorsChanged(enabled)
+        }
+
+        HorizontalDivider()
+        Text("AI Provider (OpenAI-Compatible API)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         OutlinedTextField(
             value = cfg.llmBaseUrl,
             onValueChange = { cfg = cfg.copy(llmBaseUrl = it) },
-            label = { Text("API Base URL (Venice or local tailnet LLM)") },
+            label = { Text("API Base URL (OpenAI-compatible endpoint)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -397,7 +439,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             },
         )
         ToggleRow("Disable reasoning/thinking tokens (faster voice)", cfg.disableThinking) { cfg = cfg.copy(disableThinking = it) }
-        ToggleRow("Enable Venice built-in web search (when no SearXNG)", cfg.enableVeniceWebSearch) { cfg = cfg.copy(enableVeniceWebSearch = it) }
+        ToggleRow("Enable provider built-in web search (when no SearXNG)", cfg.enableVeniceWebSearch) { cfg = cfg.copy(enableVeniceWebSearch = it) }
 
         HorizontalDivider()
         Text("Always-On Local Wake Word (On-Device)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -711,11 +753,11 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         }
 
         HorizontalDivider()
-        Text("Home Assistant (Tailnet HTTPS)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Home Assistant (Smart Home)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         OutlinedTextField(
             value = cfg.homeAssistantUrl,
             onValueChange = { cfg = cfg.copy(homeAssistantUrl = it) },
-            label = { Text("Home Assistant URL (e.g. https://homeassistant.example.ts.net)") },
+            label = { Text("Server URL (e.g. https://homeassistant.example.com)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -756,31 +798,31 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         }
 
         HorizontalDivider()
-        Text("Nextcloud Reminders (CalDAV VTODO → Tasks.org)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Reminders & Tasks (CalDAV VTODO)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         OutlinedTextField(
             value = cfg.nextcloudUrl,
             onValueChange = { cfg = cfg.copy(nextcloudUrl = it) },
-            label = { Text("Nextcloud URL (e.g. https://nextcloud.example.ts.net)") },
+            label = { Text("CalDAV Server URL (e.g. https://cloud.example.com)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = cfg.nextcloudUsername,
             onValueChange = { cfg = cfg.copy(nextcloudUsername = it) },
-            label = { Text("Nextcloud Username") },
+            label = { Text("CalDAV Username") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = ncPassInput,
             onValueChange = { ncPassInput = it },
-            label = { Text(if (hasNcPass) "App Password (saved — paste to replace)" else "Nextcloud App Password") },
+            label = { Text(if (hasNcPass) "App Password (saved — paste to replace)" else "CalDAV App Password") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         DropdownSelector(
-            label = "Default Nextcloud Task List",
+            label = "Default Task List",
             selectedValue = cfg.nextcloudDefaultTaskList.ifBlank { taskLists.firstOrNull() ?: "First available list (tap Test to load)" },
             options = if (taskLists.isNotEmpty()) {
                 listOf("First available list") + taskLists
@@ -798,13 +840,13 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 refreshNextcloudTaskLists(showStatus = true)
             },
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Test Nextcloud Reminders & Refresh Lists") }
+        ) { Text("Test CalDAV & Refresh Task Lists") }
         ncTestStatus?.let { msg ->
             InlineTestBanner(text = msg, ok = ncTestOk)
         }
 
         HorizontalDivider()
-        Text("Notes (Joplin / Nextcloud Notes / Local)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Notes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         val selectedNotesBackend = NotesBackend.of(cfg.notesBackend)
         DropdownSelector(
             label = "Notes Backend",
@@ -891,7 +933,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             ) { Text("Test Joplin Server & E2EE") }
             notesTestStatus?.let { InlineTestBanner(text = it, ok = notesTestOk) }
             Text(
-                "With your Joplin E2EE Master Password saved in Android Keystore, Voxa decrypts and encrypts notes locally (AES-256-GCM JED01/StringV1) so your notes remain end-to-end encrypted on your server.",
+                "With your Joplin E2EE Master Password saved in Android Keystore, Sovervox decrypts and encrypts notes locally (AES-256-GCM JED01/StringV1) so your notes remain end-to-end encrypted on your server.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -932,21 +974,21 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         OutlinedTextField(
             value = cfg.searxngUrl,
             onValueChange = { cfg = cfg.copy(searxngUrl = it) },
-            label = { Text("Private SearXNG URL (optional, e.g. https://searxng.example.ts.net)") },
+            label = { Text("Self-Hosted Search URL (SearXNG, optional)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = cfg.preferredMapsPackage,
             onValueChange = { cfg = cfg.copy(preferredMapsPackage = it) },
-            label = { Text("Maps Package (HERE WeGo = com.here.app.maps)") },
+            label = { Text("Preferred Maps App Package") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = cfg.preferredClockPackage,
             onValueChange = { cfg = cfg.copy(preferredClockPackage = it) },
-            label = { Text("Clock Package (Google Clock = com.google.android.deskclock)") },
+            label = { Text("Preferred Clock App Package") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -984,14 +1026,14 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         OutlinedTextField(
             value = cfg.preferredMusicPackage,
             onValueChange = { cfg = cfg.copy(preferredMusicPackage = it) },
-            label = { Text("Music App Package (Apple Music = com.apple.android.music)") },
+            label = { Text("Music App Package (optional manual override)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = cfg.preferredPodcastPackage,
             onValueChange = { cfg = cfg.copy(preferredPodcastPackage = it) },
-            label = { Text("Podcast App Package (AntennaPod = de.danoeh.antennapod)") },
+            label = { Text("Podcast App Package (optional manual override)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

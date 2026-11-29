@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
@@ -59,6 +62,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +73,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -115,8 +122,16 @@ private val SovervoxDarkColors = darkColorScheme(
 )
 
 @Composable
-fun VoxaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = SovervoxDarkColors, content = content)
+fun VoxaTheme(
+    useDynamicColors: Boolean? = null,
+    content: @Composable () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val dynamic = useDynamicColors ?: remember(ctx) {
+        app.voxa.assistant.config.ConfigStore.load(ctx).useDynamicColors
+    }
+    val scheme = if (dynamic) dynamicDarkColorScheme(ctx) else SovervoxDarkColors
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 /** Crisp Sovervox shield + animated waveform emblem for headers and empty states. */
@@ -215,6 +230,7 @@ fun AssistantOverlaySheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .imePadding()
                 .wrapContentHeight()
                 .heightIn(max = maxSheetHeight)
@@ -445,7 +461,7 @@ fun AssistantChatPane(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Ask Venice AI or your local LLM, control Home Assistant, manage DAVx5 calendars, Nextcloud reminders, encrypted Joplin notes, music, podcasts, maps, and confirmed calls/texts.",
+                                "Ask any OpenAI-compatible AI or local LLM, control Home Assistant, manage CalDAV/CardDAV calendars & tasks, notes, music, podcasts, maps, and confirmed calls/texts.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 12.dp),
@@ -467,27 +483,53 @@ fun AssistantChatPane(
 
         Spacer(Modifier.height(8.dp))
 
-        // Composer + Camera + Voice Output Toggle + Mic/Send button
+        // Composer + Attach Photo (Camera / Gallery) + Voice Output Toggle + Mic/Send button
+        var attachMenuOpen by remember { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(
-                onClick = {
-                    onUserInteraction()
-                    controller.requestCameraPhoto()
-                },
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CameraAlt,
-                    contentDescription = "Ask about a photo",
-                    tint = if (ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Box {
+                IconButton(
+                    onClick = {
+                        onUserInteraction()
+                        attachMenuOpen = true
+                    },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddPhotoAlternate,
+                        contentDescription = "Attach photo or take picture",
+                        tint = if (ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = attachMenuOpen,
+                    onDismissRequest = { attachMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Take photo") },
+                        leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                        onClick = {
+                            attachMenuOpen = false
+                            onUserInteraction()
+                            controller.requestCameraPhoto(fromOverlay = compact)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Choose existing image") },
+                        leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                        onClick = {
+                            attachMenuOpen = false
+                            onUserInteraction()
+                            controller.requestGalleryPhoto(fromOverlay = compact)
+                        },
+                    )
+                }
             }
             OutlinedTextField(
                 value = draft,

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -23,13 +24,18 @@ import java.io.File
  *    re-opens the assistant overlay and seamlessly resumes the blocked prompt right where it left off.
  * 2) ACTION_CAPTURE_PHOTO: requests CAMERA permission if needed, launches GrapheneOS/system camera
  *    with explicit URI read/write grants, decodes the JPEG into RAM, immediately deletes the temp
- *    file, and returns to Voxa with the photo attached.
+ *    file, and returns to Sovervox (overlay or main app, matching where the user tapped) with the photo attached.
+ * 3) ACTION_PICK_PHOTO: opens Android's privacy-preserving Photo Picker (no storage permission needed!)
+ *    so users can attach an existing picture from their gallery and return directly to the overlay or main app.
  */
 class TrampolineActivity : ComponentActivity() {
     companion object {
         const val ACTION_UNLOCK_AND_RESUME = "app.voxa.assistant.action.UNLOCK_AND_RESUME"
         const val ACTION_CAPTURE_PHOTO = "app.voxa.assistant.action.CAPTURE_PHOTO"
+        const val ACTION_PICK_PHOTO = "app.voxa.assistant.action.PICK_PHOTO"
+        const val EXTRA_FROM_OVERLAY = "extra_from_overlay"
         private const val STATE_PHOTO_PATH = "state_photo_path"
+        private const val STATE_FROM_OVERLAY = "state_from_overlay"
 
         fun unlockIntent(ctx: Context): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
@@ -37,20 +43,29 @@ class TrampolineActivity : ComponentActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
 
-        fun cameraIntent(ctx: Context): Intent =
+        fun cameraIntent(ctx: Context, fromOverlay: Boolean): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
                 action = ACTION_CAPTURE_PHOTO
+                putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+        fun pickPhotoIntent(ctx: Context, fromOverlay: Boolean): Intent =
+            Intent(ctx, TrampolineActivity::class.java).apply {
+                action = ACTION_PICK_PHOTO
+                putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
     }
 
     private var tempPhotoPath: String? = null
+    private var launchedFromOverlay: Boolean = false
 
     private val cameraPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             launchCameraCapture()
         } else {
-            VoxaApp.instance.controller.notifyUiError("Camera permission denied — enable Camera for Voxa to take photos.")
+            VoxaApp.instance.controller.notifyUiError("Camera permission denied — enable Camera for Sovervox to take photos.")
             finish()
         }
     }
@@ -61,7 +76,7 @@ class TrampolineActivity : ComponentActivity() {
         val file = path?.let(::File)
         val bmp: Bitmap? = if (result.resultCode == RESULT_OK) {
             val fromFile = file?.takeIf { it.isFile && it.length() > 0L }?.let {
-                runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull()
+                decodeDownscaledFile(it.absolutePath)
             }
             @Suppress("DEPRECATION")
             fromFile ?: (result.data?.extras?.get("data") as? Bitmap)
@@ -71,36 +86,89 @@ class TrampolineActivity : ComponentActivity() {
         file?.delete()
 
         if (bmp != null) {
-            VoxaApp.instance.controller.attachCameraPhoto(bmp)
-            val reopened = app.voxa.assistant.voice.VoxaVoiceInteractionService.instance?.showOverlay(
-                fromKeyguard = false,
-                autoListen = true,
-            ) == true
-            if (!reopened) {
-                startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                )
+            VoxaApp.instance.controller.attachCameraPhoto(bmp, label = "Camera photo")
+            returnToCaller(autoListen = launchedFromOverlay)
+        }
+        finish()
+    }
+
+    private val photoPickerLauncher = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val bmp = decodeDownscaledUri(uri)
+            if (bmp != null) {
+                VoxaApp.instance.controller.attachCameraPhoto(bmp, label = "Gallery photo")
+                returnToCaller(autoListen = false)
+            } else {
+                VoxaApp.instance.controller.notifyUiError("Could not read the selected image.")
             }
         }
         finish()
     }
 
+    private fun returnToCaller(autoListen: Boolean) {
+        if (launchedFromOverlay) {
+            val reopened = app.voxa.assistant.voice.VoxaVoiceInteractionService.instance?.showOverlay(
+                fromKeyguard = false,
+                autoListen = autoListen,
+            ) == true
+            if (reopened) return
+        }
+        // Bring MainActivity right back to the front immediately when launched from the full app
+        // (or if the overlay service isn't bound).
+        startActivity(
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+            },
+        )
+    }
+
+    private fun decodeDownscaledFile(path: String, maxDim: Int = 1600): Bitmap? = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        opts.inSampleSize = computeSampleSize(opts.outWidth, opts.outHeight, maxDim)
+        opts.inJustDecodeBounds = false
+        BitmapFactory.decodeFile(path, opts)
+    }.getOrNull()
+
+    private fun decodeDownscaledUri(uri: Uri, maxDim: Int = 1600): Bitmap? = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        opts.inSampleSize = computeSampleSize(opts.outWidth, opts.outHeight, maxDim)
+        opts.inJustDecodeBounds = false
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }.getOrNull()
+
+    private fun computeSampleSize(w: Int, h: Int, maxDim: Int): Int {
+        var sample = 1
+        val longest = maxOf(w, h)
+        while (longest / sample > maxDim) sample *= 2
+        return sample
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PHOTO_PATH, tempPhotoPath)
+        outState.putBoolean(STATE_FROM_OVERLAY, launchedFromOverlay)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tempPhotoPath = savedInstanceState?.getString(STATE_PHOTO_PATH)
+        launchedFromOverlay = savedInstanceState?.getBoolean(STATE_FROM_OVERLAY)
+            ?: intent?.getBooleanExtra(EXTRA_FROM_OVERLAY, false)
+            ?: false
         if (savedInstanceState != null) {
-            // Activity was recreated while system camera was open — wait for ActivityResult callback!
+            // Activity was recreated while camera / photo picker was open — wait for ActivityResult callback!
             return
         }
         when (intent?.action) {
             ACTION_UNLOCK_AND_RESUME -> handleUnlock()
             ACTION_CAPTURE_PHOTO -> handleCamera()
+            ACTION_PICK_PHOTO -> handlePickPhoto()
             else -> finish()
         }
     }
@@ -136,6 +204,15 @@ class TrampolineActivity : ComponentActivity() {
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
         } else {
             launchCameraCapture()
+        }
+    }
+
+    private fun handlePickPhoto() {
+        runCatching {
+            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure { err ->
+            VoxaApp.instance.controller.notifyUiError("Could not open photo picker: ${err.message}")
+            finish()
         }
     }
 

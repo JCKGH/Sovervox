@@ -146,6 +146,7 @@ data class VoxaConfig(
     val preferredPodcastPackage: String = "de.danoeh.antennapod",
     val preferredCalendarId: Long? = null,
     val systemPromptExtra: String = "",
+    val useDynamicColors: Boolean = false,
 )
 
 object ConfigStore {
@@ -208,6 +209,7 @@ object ConfigStore {
                 preferredPodcastPackage = j.optString("preferredPodcastPackage", "de.danoeh.antennapod"),
                 preferredCalendarId = if (j.has("preferredCalendarId") && !j.isNull("preferredCalendarId")) j.getLong("preferredCalendarId") else null,
                 systemPromptExtra = j.optString("systemPromptExtra", ""),
+                useDynamicColors = j.optBoolean("useDynamicColors", false),
             )
         }.getOrDefault(VoxaConfig())
     }
@@ -232,7 +234,7 @@ object ConfigStore {
             put("preferKittenTts", cfg.preferKittenTts)
             put("localTtsSpeakerId", cfg.localTtsSpeakerId)
             put("wakeWordEnabled", cfg.wakeWordEnabled)
-            put("wakePhrase", cfg.wakePhrase.trim().ifEmpty { "Hey Voxa" })
+            put("wakePhrase", cfg.wakePhrase.trim().ifEmpty { "Hey Sovervox" })
             put("wakeSensitivity", cfg.wakeSensitivity.toDouble())
             put("silenceStopMs", cfg.silenceStopMs)
             put("offlineFastPathEnabled", cfg.offlineFastPathEnabled)
@@ -259,6 +261,7 @@ object ConfigStore {
             put("preferredPodcastPackage", cfg.preferredPodcastPackage.trim())
             if (cfg.preferredCalendarId != null) put("preferredCalendarId", cfg.preferredCalendarId) else put("preferredCalendarId", JSONObject.NULL)
             put("systemPromptExtra", cfg.systemPromptExtra)
+            put("useDynamicColors", cfg.useDynamicColors)
         }
         val f = file(ctx)
         val tmp = File(f.parentFile, ".${f.name}.tmp")

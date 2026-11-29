@@ -210,7 +210,7 @@ class AssistantController(private val appContext: Context) {
         appendItem(ChatRole.ERROR, message)
     }
 
-    fun requestCameraPhoto() {
+    fun requestCameraPhoto(fromOverlay: Boolean = false) {
         if (isDeviceLocked()) {
             pendingUnlockResume = PendingUnlockResume(
                 prompt = "Describe what I'm looking at",
@@ -220,14 +220,28 @@ class AssistantController(private val appContext: Context) {
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
             return
         }
-        runCatching { launchExternal(TrampolineActivity.cameraIntent(appContext)) }
+        runCatching { launchExternal(TrampolineActivity.cameraIntent(appContext, fromOverlay = fromOverlay)) }
             .onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
     }
 
-    fun attachCameraPhoto(bmp: Bitmap) {
+    fun requestGalleryPhoto(fromOverlay: Boolean = false) {
+        if (isDeviceLocked()) {
+            pendingUnlockResume = PendingUnlockResume(
+                prompt = "Describe the image I want to attach",
+                reason = "Unlock your phone to attach a photo.",
+                spokenInput = false,
+            )
+            _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
+            return
+        }
+        runCatching { launchExternal(TrampolineActivity.pickPhotoIntent(appContext, fromOverlay = fromOverlay)) }
+            .onFailure { appendItem(ChatRole.ERROR, "Could not open photo picker: ${it.message}") }
+    }
+
+    fun attachCameraPhoto(bmp: Bitmap, label: String = "Camera photo") {
         screenSnapshot = ScreenContextSnapshot(
             packageName = "camera_photo",
-            screenText = "Photo captured by phone camera.",
+            screenText = "Photo attached by user ($label).",
             screenshot = bmp,
             isCameraPhoto = true,
         )
@@ -237,7 +251,7 @@ class AssistantController(private val appContext: Context) {
                 screenBlockedByDenylist = false,
                 includeScreenOnNextTurn = true,
                 hasAttachedPhoto = true,
-                screenPackage = "Camera photo",
+                screenPackage = label,
             )
         }
     }
@@ -469,9 +483,26 @@ class AssistantController(private val appContext: Context) {
         }
 
         if (cfg.llmBaseUrl.contains("venice.ai", ignoreCase = true) && apiKey.isNullOrBlank()) {
-            appendItem(ChatRole.ERROR, "Set your Venice AI API key in Settings before chatting.", locked = lockedNow)
+            appendItem(ChatRole.ERROR, "Set your AI API key in Settings before chatting.", locked = lockedNow)
             _state.update { it.copy(busy = false, statusLine = null) }
             return
+        }
+
+        if (!lockedNow && !screenSnapshot.hasAny && asksAboutScreen(userText)) {
+            val textEnabled = runCatching {
+                android.provider.Settings.Secure.getInt(appContext.contentResolver, "assist_structure_enabled", 0) == 1
+            }.getOrDefault(false)
+            val shotEnabled = runCatching {
+                android.provider.Settings.Secure.getInt(appContext.contentResolver, "assist_screenshot_enabled", 0) == 1
+            }.getOrDefault(false)
+            if (!textEnabled && !shotEnabled) {
+                val msg = "Android's screen-reading permissions are turned off. Open Settings → Default Digital Assistant and turn on 'Use text from screen' and 'Use screenshot', then try again."
+                appendItem(ChatRole.USER, userText, locked = lockedNow)
+                appendItem(ChatRole.ASSISTANT, msg, locked = lockedNow)
+                _state.update { it.copy(busy = false, statusLine = null) }
+                speakIfAllowed(cfg, apiKey, msg, followUpEligible = false)
+                return
+            }
         }
 
         if (_state.value.voiceOutputEnabled && cfg.useLocalTts) {
@@ -1082,7 +1113,7 @@ class AssistantController(private val appContext: Context) {
             )
 
             "take_photo" -> {
-                requestCameraPhoto()
+                requestCameraPhoto(fromOverlay = appLauncher != null)
                 "Opened camera — once you take a photo, Sovervox will reopen with the photo attached."
             }
 

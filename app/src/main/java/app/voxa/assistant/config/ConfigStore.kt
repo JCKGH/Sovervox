@@ -100,6 +100,8 @@ object SecretStore {
     }
 }
 
+private val RETENTION_DAYS = setOf(1, 3, 7, 14, 30)
+
 data class VoxaConfig(
     val llmBaseUrl: String = "https://api.venice.ai/api/v1",
     val llmModel: String = "deepseek-v4-1-flash-1017-uncensored",
@@ -128,6 +130,8 @@ data class VoxaConfig(
     val speakerVerificationEnabled: Boolean = false,
     val allowWritesWhenLocked: Boolean = false,
     val weatherFahrenheit: Boolean = true,
+    val keepChatHistory: Boolean = false,
+    val chatHistoryRetentionDays: Int = 3,
     val notesBackend: String = "joplin_server",
     val joplinServerUrl: String = "",
     val joplinEmail: String = "",
@@ -194,6 +198,8 @@ object ConfigStore {
                 speakerVerificationEnabled = j.optBoolean("speakerVerificationEnabled", false),
                 allowWritesWhenLocked = j.optBoolean("allowWritesWhenLocked", false),
                 weatherFahrenheit = j.optBoolean("weatherFahrenheit", true),
+                keepChatHistory = j.optBoolean("keepChatHistory", false),
+                chatHistoryRetentionDays = j.optInt("chatHistoryRetentionDays", 3).let { if (it in RETENTION_DAYS) it else 3 },
                 notesBackend = j.optString("notesBackend", "joplin_server"),
                 joplinServerUrl = j.optString("joplinServerUrl", ""),
                 joplinEmail = j.optString("joplinEmail", ""),
@@ -248,6 +254,8 @@ object ConfigStore {
             put("speakerVerificationEnabled", cfg.speakerVerificationEnabled)
             put("allowWritesWhenLocked", cfg.allowWritesWhenLocked)
             put("weatherFahrenheit", cfg.weatherFahrenheit)
+            put("keepChatHistory", cfg.keepChatHistory)
+            put("chatHistoryRetentionDays", cfg.chatHistoryRetentionDays.let { if (it in RETENTION_DAYS) it else 3 })
             put("notesBackend", cfg.notesBackend)
             put("joplinServerUrl", cfg.joplinServerUrl.trim().trimEnd('/'))
             put("joplinEmail", cfg.joplinEmail.trim())

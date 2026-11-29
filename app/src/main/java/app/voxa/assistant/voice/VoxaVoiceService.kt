@@ -22,6 +22,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.voxa.assistant.VoxaApp
 import app.voxa.assistant.ui.AssistantOverlaySheet
+import app.voxa.assistant.ui.MainActivity
 import app.voxa.assistant.ui.VoxaTheme
 
 /**
@@ -134,6 +135,16 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
                     AssistantOverlaySheet(
                         controller = controller,
                         onDismiss = { hide() },
+                        onOpenFull = {
+                            runCatching {
+                                startAssistantActivity(
+                                    Intent(this@VoxaSession.context, MainActivity::class.java).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    },
+                                )
+                            }
+                            hide()
+                        },
                     )
                 }
             }

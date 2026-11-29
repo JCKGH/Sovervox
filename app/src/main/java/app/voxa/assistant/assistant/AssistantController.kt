@@ -22,6 +22,7 @@ import app.voxa.assistant.llm.ToolDefinitions
 import app.voxa.assistant.security.SecurityPolicy
 import app.voxa.assistant.system.CalendarHelper
 import app.voxa.assistant.system.ChatApps
+import app.voxa.assistant.system.ChatHistoryStore
 import app.voxa.assistant.system.ContactsHelper
 import app.voxa.assistant.system.DeviceActions
 import app.voxa.assistant.system.MediaLauncher
@@ -479,6 +480,7 @@ class AssistantController(private val appContext: Context) {
 
     fun clearConversation() {
         stopCurrent()
+        historyConversationId = null
         pendingUnlockResume = null
         if (isDeviceLocked()) {
             lockedUiMessages.clear()
@@ -1596,6 +1598,23 @@ class AssistantController(private val appContext: Context) {
         val bucket = if (locked) lockedUiMessages else unlockedUiMessages
         bucket += item
         _state.update { it.copy(messages = bucket.toList()) }
+        recordHistory(role, text)
+    }
+
+    private var historyConversationId: String? = null
+
+    private fun recordHistory(role: ChatRole, text: String) {
+        if (role != ChatRole.USER && role != ChatRole.ASSISTANT) return
+        if (!ConfigStore.load(appContext).keepChatHistory) return
+        runCatching {
+            val id = historyConversationId ?: ChatHistoryStore.startConversation(appContext)
+            historyConversationId = ChatHistoryStore.append(
+                appContext,
+                id,
+                if (role == ChatRole.USER) "user" else "assistant",
+                text,
+            )
+        }
     }
 
     private fun buildSystemPrompt(cfg: VoxaConfig, hasHa: Boolean, hasNc: Boolean, isLocked: Boolean): String {

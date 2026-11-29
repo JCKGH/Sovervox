@@ -11,6 +11,9 @@ class VoxaApp : Application() {
         super.onCreate()
         instance = this
         controller = AssistantController(applicationContext)
+        if (app.voxa.assistant.config.ConfigStore.load(applicationContext).keepChatHistory) {
+            runCatching { app.voxa.assistant.system.ChatHistoryStore.prune(applicationContext) }
+        }
     }
 
     companion object {

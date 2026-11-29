@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -86,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,6 +100,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import app.voxa.assistant.assistant.AssistantController
 import app.voxa.assistant.assistant.ChatItem
@@ -199,10 +204,15 @@ fun SovervoxEmblem(
 fun AssistantOverlaySheet(
     controller: AssistantController,
     onDismiss: () -> Unit,
+    onOpenFull: () -> Unit = {},
 ) {
     val ui by controller.state.collectAsState()
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp.coerceAtLeast(240.dp)
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val dragDensity = androidx.compose.ui.platform.LocalDensity.current
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val dismissThresholdPx = with(dragDensity) { 110.dp.toPx() }
+    val openThresholdPx = with(dragDensity) { 70.dp.toPx() }
 
     val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null ||
         ui.pendingUnlock != null || ui.cameraMode
@@ -273,6 +283,7 @@ fun AssistantOverlaySheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
                 .padding(bottom = bottomInset)
                 .statusBarsPadding()
                 .displayCutoutPadding()
@@ -325,13 +336,34 @@ fun AssistantOverlaySheet(
             ) {
                 AssistantChatPane(
                     controller = controller,
-                    onClose = onDismiss,
+                    onClose = null,
                     compact = true,
                     onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
                     // Bottom insets (nav bar / keyboard) are applied once by the sheet's surface.
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = innerNavInset),
+                    handleModifier = Modifier.pointerInput(dismissThresholdPx, openThresholdPx) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                when {
+                                    dragOffsetPx > dismissThresholdPx -> {
+                                        dragOffsetPx = 0f
+                                        onDismiss()
+                                    }
+                                    dragOffsetPx < -openThresholdPx -> {
+                                        dragOffsetPx = 0f
+                                        onOpenFull()
+                                    }
+                                    else -> dragOffsetPx = 0f
+                                }
+                            },
+                            onDragCancel = { dragOffsetPx = 0f },
+                        ) { _, dy ->
+                            lastInteractionMs = System.currentTimeMillis()
+                            dragOffsetPx = (dragOffsetPx + dy).coerceIn(-320f, 720f)
+                        }
+                    },
                 )
             }
         }
@@ -345,6 +377,7 @@ fun AssistantChatPane(
     compact: Boolean = false,
     onUserInteraction: () -> Unit = {},
     modifier: Modifier = Modifier,
+    handleModifier: Modifier = Modifier,
 ) {
     val ui by controller.state.collectAsState()
     var draft by remember { mutableStateOf("") }
@@ -364,7 +397,8 @@ fun AssistantChatPane(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
+                    .height(22.dp)
+                    .then(handleModifier),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

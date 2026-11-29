@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +25,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.voxa.assistant.VoxaApp
 import app.voxa.assistant.config.ConfigStore
+import app.voxa.assistant.system.ChatHistoryStore
 import app.voxa.assistant.config.SecretStore
 import app.voxa.assistant.integrations.HomeAssistantClient
 import app.voxa.assistant.integrations.NextcloudCalDavClient
@@ -172,8 +184,18 @@ private fun MainShell(
     useDynamicColors: Boolean,
     onDynamicColorsChanged: (Boolean) -> Unit,
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var startedVoice by remember { mutableStateOf(false) }
+    var historyEnabled by remember { mutableStateOf(ConfigStore.load(ctx).keepChatHistory) }
+    val settingsTab = if (historyEnabled) 2 else 1
+    LaunchedEffect(tab) {
+        val enabled = ConfigStore.load(ctx).keepChatHistory
+        if (enabled != historyEnabled) {
+            historyEnabled = enabled
+            if (tab > settingsTab) tab = settingsTab
+        }
+    }
     if (autoStartVoice && !startedVoice) {
         startedVoice = true
         controller.startVoiceTurn()
@@ -193,9 +215,17 @@ private fun MainShell(
                     icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
                     label = { Text("Assistant") },
                 )
+                if (historyEnabled) {
+                    NavigationBarItem(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        icon = { Icon(Icons.Default.History, contentDescription = null) },
+                        label = { Text("History") },
+                    )
+                }
                 NavigationBarItem(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
+                    selected = tab == settingsTab,
+                    onClick = { tab = settingsTab },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("Settings") },
                 )
@@ -212,7 +242,26 @@ private fun MainShell(
                     .displayCutoutPadding()
                     .imePadding(),
             )
-            1 -> SettingsScreen(
+            1 -> if (historyEnabled) {
+                HistoryScreen(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = inner.calculateBottomPadding())
+                        .statusBarsPadding()
+                        .displayCutoutPadding(),
+                )
+            } else {
+                SettingsScreen(
+                    useDynamicColors = useDynamicColors,
+                    onDynamicColorsChanged = onDynamicColorsChanged,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = inner.calculateBottomPadding())
+                        .statusBarsPadding()
+                        .displayCutoutPadding(),
+                )
+            }
+            2 -> SettingsScreen(
                 useDynamicColors = useDynamicColors,
                 onDynamicColorsChanged = onDynamicColorsChanged,
                 modifier = Modifier
@@ -222,6 +271,148 @@ private fun MainShell(
                     .displayCutoutPadding(),
             )
         }
+    }
+}
+
+@Composable
+private fun HistoryScreen(modifier: Modifier = Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var conversations by remember { mutableStateOf(ChatHistoryStore.list(ctx)) }
+    var openId by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(refresh) { conversations = ChatHistoryStore.list(ctx) }
+
+    if (openId != null) {
+        val conv = conversations.firstOrNull { it.id == openId }
+        if (conv == null) {
+            openId = null
+        } else {
+            HistoryDetail(
+                conversation = conv,
+                modifier = modifier,
+                onBack = { openId = null },
+                onDelete = {
+                    ChatHistoryStore.delete(ctx, conv.id)
+                    openId = null
+                    refresh++
+                },
+            )
+            return
+        }
+    }
+
+    Column(modifier = modifier.padding(horizontal = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Past chats", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "${ConfigStore.load(ctx).chatHistoryRetentionDays}-day retention",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (conversations.isEmpty()) {
+            Text(
+                "Nothing saved yet. Chats appear here as you use the assistant.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 24.dp),
+            )
+            return
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(conversations, key = { it.id }) { conv ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth().clickable { openId = conv.id },
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            conv.title.ifBlank { "Chat" },
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${conv.messages.size} messages · ${relativeTime(conv.updatedAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryDetail(
+    conversation: ChatHistoryStore.Conversation,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+            Text(
+                relativeTime(conversation.updatedAt),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete chat")
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            reverseLayout = false,
+        ) {
+            items(conversation.messages) { msg ->
+                val mine = msg.role == "user"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+                ) {
+                    Surface(
+                        color = if (mine) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(0.88f),
+                    ) {
+                        Text(
+                            msg.text,
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (mine) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun relativeTime(ms: Long): String {
+    val diff = System.currentTimeMillis() - ms
+    return when {
+        diff < 60_000 -> "just now"
+        diff < 3_600_000 -> "${diff / 60_000} min ago"
+        diff < 86_400_000 -> "${diff / 3_600_000} h ago"
+        else -> "${diff / 86_400_000} d ago"
     }
 }
 
@@ -646,6 +837,36 @@ private fun SettingsScreen(
         ) { Text("Preview Local Voice") }
 
         ToggleRow("Offline fast-path (timers, alarms, flashlight, media)", cfg.offlineFastPathEnabled) { cfg = cfg.copy(offlineFastPathEnabled = it) }
+        ToggleRow("Keep past chats", cfg.keepChatHistory) {
+            cfg = cfg.copy(keepChatHistory = it)
+            ConfigStore.save(ctx, cfg)
+            if (it) ChatHistoryStore.prune(ctx)
+        }
+        if (cfg.keepChatHistory) {
+            DropdownSelector(
+                label = "Keep past chats for",
+                selectedValue = "${cfg.chatHistoryRetentionDays} day${if (cfg.chatHistoryRetentionDays == 1) "" else "s"}",
+                options = listOf("1 day", "3 days", "7 days", "14 days", "30 days"),
+            ) { chosen ->
+                val days = chosen.substringBefore(' ').toIntOrNull() ?: 3
+                cfg = cfg.copy(chatHistoryRetentionDays = days)
+                ConfigStore.save(ctx, cfg)
+                ChatHistoryStore.prune(ctx)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Past chats appear in a History tab in the main app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { ChatHistoryStore.clearAll(ctx) }) { Text("Clear all") }
+            }
+        }
         ToggleRow("Follow-up conversation mode (auto-listen after speaking)", cfg.followUpConversationMode) {
             cfg = cfg.copy(followUpConversationMode = it)
             ConfigStore.save(ctx, cfg)

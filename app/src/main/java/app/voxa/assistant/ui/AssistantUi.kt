@@ -577,7 +577,10 @@ fun AssistantChatPane(
                     onClick = {
                         attachMenuOpen = false
                         onUserInteraction()
-                        dismissOverlay()
+                        // Only hide the sheet when the camera can actually open. While locked the
+                        // request just arms a pending unlock, so keep the popup up and let the user
+                        // see the "Unlock & Continue" card right here.
+                        if (!ui.isDeviceLocked) dismissOverlay()
                         controller.requestCameraPhoto(fromOverlay = compact)
                     },
                     leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -588,7 +591,7 @@ fun AssistantChatPane(
                     onClick = {
                         attachMenuOpen = false
                         onUserInteraction()
-                        dismissOverlay()
+                        if (!ui.isDeviceLocked) dismissOverlay()
                         controller.requestGalleryPhoto(fromOverlay = compact)
                     },
                     leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp)) },

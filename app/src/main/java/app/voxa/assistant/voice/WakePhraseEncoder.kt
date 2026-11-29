@@ -178,6 +178,19 @@ object WakePhraseEncoder {
                 out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Soverbox")
                 out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sovervax")
                 out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sover fox")
+                out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sober box")
+                out += p.replace(Regex("sovervox", RegexOption.IGNORE_CASE), "Sober fox")
+            }
+            // Standalone "Sover" (e.g. "Hey Sover") — the ASR-friendly spellings all encode to
+            // tokens that exist in kws/tokens.txt (▁SO + BER / ▁S IL VER / ▁SO ▁F AR / ▁S ER VER).
+            if (Regex("\\bsover\\b", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+                out += p.replace(Regex("\\bsover\\b", RegexOption.IGNORE_CASE), "Sober")
+                out += p.replace(Regex("\\bsover\\b", RegexOption.IGNORE_CASE), "Silver")
+                out += p.replace(Regex("\\bsover\\b", RegexOption.IGNORE_CASE), "So Far")
+                out += p.replace(Regex("\\bsover\\b", RegexOption.IGNORE_CASE), "Server")
+                if (low.startsWith("hey ")) {
+                    out += "Hay " + p.substring(4).replace(Regex("\\bsover\\b", RegexOption.IGNORE_CASE), "Sober")
+                }
             }
             if ("voxa" in low) {
                 out += p.replace(Regex("voxa", RegexOption.IGNORE_CASE), "Vaxa")

@@ -47,26 +47,43 @@ class TrampolineActivity : ComponentActivity() {
             Intent(ctx, TrampolineActivity::class.java).apply {
                 action = ACTION_CAPTURE_PHOTO
                 putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(launchFlags(fromOverlay))
             }
 
         fun pickPhotoIntent(ctx: Context, fromOverlay: Boolean): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
                 action = ACTION_PICK_PHOTO
                 putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(launchFlags(fromOverlay))
+            }
+
+        /**
+         * `taskAffinity=""` keeps this activity out of MainActivity's task. MULTIPLE_TASK makes
+         * Android actually build that fresh transient task instead of reusing the caller's, so the
+         * app never flashes up behind the camera; `finishAndRemoveTask()` later drops it entirely.
+         */
+        private fun launchFlags(fromOverlay: Boolean): Int =
+            if (fromOverlay) {
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            } else {
+                Intent.FLAG_ACTIVITY_NEW_TASK
             }
     }
 
     private var tempPhotoPath: String? = null
     private var launchedFromOverlay: Boolean = false
 
+    /** Leaves no empty task behind when the overlay started us. */
+    private fun finishTrampoline() {
+        if (launchedFromOverlay) finishAndRemoveTask() else finish()
+    }
+
     private val cameraPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             launchCameraCapture()
         } else {
             VoxaApp.instance.controller.notifyUiError("Camera permission denied — enable Camera for Sovervox to take photos.")
-            finish()
+            finishTrampoline()
         }
     }
 
@@ -87,9 +104,10 @@ class TrampolineActivity : ComponentActivity() {
 
         if (bmp != null) {
             VoxaApp.instance.controller.attachCameraPhoto(bmp, label = "Camera photo")
-            returnToCaller(autoListen = launchedFromOverlay)
         }
-        finish()
+        // Cancelled too: still hand control back (overlay back up, or MainActivity) instead of
+        // dumping the user on a blank screen.
+        returnToCaller(autoListen = bmp != null && launchedFromOverlay)
     }
 
     private val photoPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -98,18 +116,18 @@ class TrampolineActivity : ComponentActivity() {
             val bmp = decodeDownscaledUri(uri)
             if (bmp != null) {
                 VoxaApp.instance.controller.attachCameraPhoto(bmp, label = "Gallery photo")
-                returnToCaller(autoListen = false)
             } else {
                 VoxaApp.instance.controller.notifyUiError("Could not read the selected image.")
             }
         }
-        finish()
+        returnToCaller(autoListen = false)
     }
 
     private fun returnToCaller(autoListen: Boolean) {
         if (launchedFromOverlay) {
-            // Finish TrampolineActivity first so Android returns to whatever app/home screen was
-            // underneath, then pop the overlay right back up over that screen with the photo intact!
+            // Drop this transient task FIRST so Android returns to whatever app/home screen was
+            // underneath (never MainActivity), then pop the overlay right back up over it.
+            finishAndRemoveTask()
             val svc = app.voxa.assistant.voice.VoxaVoiceInteractionService.instance
             if (svc != null) {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
@@ -127,6 +145,7 @@ class TrampolineActivity : ComponentActivity() {
         }
         // Bring MainActivity right back to the front immediately when launched from the full app
         // (or if the overlay service isn't bound).
+        finish()
         startActivity(
             Intent(this, MainActivity::class.java).apply {
                 addFlags(
@@ -181,7 +200,7 @@ class TrampolineActivity : ComponentActivity() {
             ACTION_UNLOCK_AND_RESUME -> handleUnlock()
             ACTION_CAPTURE_PHOTO -> handleCamera()
             ACTION_PICK_PHOTO -> handlePickPhoto()
-            else -> finish()
+            else -> finishTrampoline()
         }
     }
 
@@ -189,7 +208,7 @@ class TrampolineActivity : ComponentActivity() {
         val km = getSystemService(KeyguardManager::class.java)
         if (km == null || !km.isKeyguardLocked) {
             VoxaApp.instance.controller.onUnlockedResumePending()
-            finish()
+            finishTrampoline()
             return
         }
         km.requestDismissKeyguard(
@@ -197,15 +216,15 @@ class TrampolineActivity : ComponentActivity() {
             object : KeyguardManager.KeyguardDismissCallback() {
                 override fun onDismissSucceeded() {
                     VoxaApp.instance.controller.onUnlockedResumePending()
-                    finish()
+                    finishTrampoline()
                 }
 
                 override fun onDismissCancelled() {
-                    finish()
+                    finishTrampoline()
                 }
 
                 override fun onDismissError() {
-                    finish()
+                    finishTrampoline()
                 }
             },
         )
@@ -231,7 +250,7 @@ class TrampolineActivity : ComponentActivity() {
             photoPickerLauncher.launch(Intent.createChooser(pickIntent, "Choose image"))
         }.onFailure { err ->
             VoxaApp.instance.controller.notifyUiError("Could not open image picker: ${err.message}")
-            finish()
+            finishTrampoline()
         }
     }
 
@@ -258,7 +277,7 @@ class TrampolineActivity : ComponentActivity() {
         }.onFailure { err ->
             tempPhotoPath?.let { File(it).delete() }
             VoxaApp.instance.controller.notifyUiError("Could not open camera: ${err.message}")
-            finish()
+            finishTrampoline()
         }
     }
 }

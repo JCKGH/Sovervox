@@ -489,12 +489,22 @@ private fun SettingsScreen(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        OutlinedTextField(
-            value = cfg.wakePhrase,
-            onValueChange = { cfg = cfg.copy(wakePhrase = it) },
-            label = { Text("Wake phrase(s), comma-separated (e.g. Hey Sovervox, Hey Computer)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+        val knownWakePhrases = listOf("Hey Vox", "Hey Sover", "Hey Sovervox")
+        // Keep a previously saved custom phrase visible/selected instead of silently rewriting it.
+        val wakePhraseOptions = knownWakePhrases.toMutableList().apply {
+            if (cfg.wakePhrase.isNotBlank() && none { it.equals(cfg.wakePhrase.trim(), ignoreCase = true) }) {
+                add(0, cfg.wakePhrase.trim())
+            }
+        }
+        DropdownSelector(
+            label = "Wake phrase (verified, on-device)",
+            selectedValue = cfg.wakePhrase.ifBlank { "Hey Vox" },
+            options = wakePhraseOptions,
+            onSelect = { chosen ->
+                cfg = cfg.copy(wakePhrase = chosen)
+                ConfigStore.save(ctx, cfg)
+                if (cfg.wakeWordEnabled) WakeWordService.start(ctx)
+            },
         )
         val sensitivityOptions = listOf(
             "High (easier to trigger, 0.18)" to 0.18f,

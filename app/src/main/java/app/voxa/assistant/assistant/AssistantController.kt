@@ -69,10 +69,27 @@ data class PendingConfirmation(
     val confirmLabel: String,
 )
 
+/** What should happen the moment the keyguard is dismissed. */
+enum class UnlockResumeAction {
+    /** Re-open the overlay and submit [PendingUnlockResume.prompt] to the LLM. */
+    SUBMIT_PROMPT,
+
+    /** The user asked for a camera photo: launch the camera instead of faking an attached photo. */
+    TAKE_PHOTO,
+
+    /** The user asked for a gallery image: launch the picker instead. */
+    PICK_PHOTO;
+
+    /** True when the photo flow itself supplies the next user turn (no prompt to submit). */
+    val launchesPhotoFlow: Boolean get() = this != SUBMIT_PROMPT
+}
+
 data class PendingUnlockResume(
     val prompt: String,
     val reason: String,
     val spokenInput: Boolean,
+    val action: UnlockResumeAction = UnlockResumeAction.SUBMIT_PROMPT,
+    val fromOverlay: Boolean = false,
 )
 
 data class ScreenContextSnapshot(
@@ -199,11 +216,23 @@ class AssistantController(private val appContext: Context) {
         lockedSessionTainted = false
         refreshVoiceOutputState()
 
-        if (pending != null) {
-            VoxaVoiceInteractionService.instance?.showOverlay(fromKeyguard = false, autoListen = false)
-            activeJob?.cancel()
-            activeJob = scope.launch {
-                submitPromptInternal(pending.prompt, spokenInput = pending.spokenInput)
+        if (pending == null) return
+        when (pending.action) {
+            UnlockResumeAction.TAKE_PHOTO -> {
+                // The photo itself will be the next user turn — do NOT submit a fake photo prompt.
+                runCatching { launchExternal(TrampolineActivity.cameraIntent(appContext, fromOverlay = pending.fromOverlay)) }
+                    .onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
+            }
+            UnlockResumeAction.PICK_PHOTO -> {
+                runCatching { launchExternal(TrampolineActivity.pickPhotoIntent(appContext, fromOverlay = pending.fromOverlay)) }
+                    .onFailure { appendItem(ChatRole.ERROR, "Could not open photo picker: ${it.message}") }
+            }
+            UnlockResumeAction.SUBMIT_PROMPT -> {
+                VoxaVoiceInteractionService.instance?.showOverlay(fromKeyguard = false, autoListen = false)
+                activeJob?.cancel()
+                activeJob = scope.launch {
+                    submitPromptInternal(pending.prompt, spokenInput = pending.spokenInput)
+                }
             }
         }
     }
@@ -218,6 +247,8 @@ class AssistantController(private val appContext: Context) {
                 prompt = "Describe what I'm looking at",
                 reason = "Unlock your phone to use the camera.",
                 spokenInput = false,
+                action = UnlockResumeAction.TAKE_PHOTO,
+                fromOverlay = fromOverlay,
             )
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
             return
@@ -232,6 +263,8 @@ class AssistantController(private val appContext: Context) {
                 prompt = "Describe the image I want to attach",
                 reason = "Unlock your phone to attach a photo.",
                 spokenInput = false,
+                action = UnlockResumeAction.PICK_PHOTO,
+                fromOverlay = fromOverlay,
             )
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
             return

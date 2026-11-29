@@ -132,6 +132,9 @@
             android:name=".ui.TrampolineActivity"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:launchMode="standard"
+            android:taskAffinity=""
             android:theme="@style/Theme.Voxa.Translucent" />
 
         <provider

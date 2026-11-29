@@ -113,6 +113,15 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
             w.isNavigationBarContrastEnforced = false
             @Suppress("DEPRECATION")
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            // The session window's soft-input mode is applied by the framework after this runs; re-apply
+            // once attached so ADJUST_RESIZE sticks instead of the default pan.
+            w.decorView.post {
+                @Suppress("DEPRECATION")
+                w.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED,
+                )
+            }
             w.decorView.setViewTreeLifecycleOwner(this)
             w.decorView.setViewTreeSavedStateRegistryOwner(this)
         }
@@ -151,11 +160,19 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             )
+            // VoiceInteractionWindow defaults to ADJUST_PAN. Panning plus imePadding doubles the
+            // lift and leaves a tall empty strip between the composer and the keyboard; with
+            // ADJUST_NOTHING the window stays put and the inset padding alone positions the sheet.
+            @Suppress("DEPRECATION")
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         val preservePhoto = args?.getBoolean("voxa_preserve_photo", false) ?: false
         if (!preservePhoto) {
             controller.clearScreenContext()
         }
+        // Both assistant screen-reading switches default to OFF on GrapheneOS; surface that here so
+        // the popup can explain and link to the settings instead of silently failing to see anything.
+        controller.refreshScreenAccessState()
         controller.refreshVoiceOutputState()
         val autoListen = args?.getBoolean("voxa_auto_listen", true) ?: true
         if (autoListen && controller.speech.hasRecordPermission()) {
@@ -174,7 +191,11 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
     override fun onHide() {
         window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.setIntentLauncher(null)
-        controller.stopCurrent()
+        controller.exitCameraMode()
+        // A reply still in flight survives dismissal: hiding used to cancel it, so any turn that
+        // outlived the idle timer vanished with no answer. Only stop for listening or idle.
+        val st = controller.state.value
+        if (st.listening || !st.busy) controller.stopCurrent()
         // Keep any explicitly attached camera/gallery photo across hide so it survives capture handoff
         controller.clearScreenContext(keepAttachedPhoto = true)
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
@@ -210,12 +231,14 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
             }
         }
         val pkg = runCatching { structure.activityComponent?.packageName }.getOrNull()
+        android.util.Log.d("VoxaScreen", "onHandleAssist pkg=$pkg nodes=${pieces.size}")
         if (pieces.isNotEmpty()) {
             controller.setScreenText(pieces.distinct().joinToString("\n"), pkg)
         }
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
+        android.util.Log.d("VoxaScreen", "onHandleScreenshot ${screenshot?.width ?: 0}x${screenshot?.height ?: 0}")
         if (screenshot != null) {
             controller.setScreenshot(screenshot)
         }

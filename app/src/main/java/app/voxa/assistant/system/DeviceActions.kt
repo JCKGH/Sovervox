@@ -37,10 +37,20 @@ object DeviceActions {
         ctx: Context,
         phoneNumber: String,
         direct: Boolean,
+        appId: String = "",
         launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
     ): Result<String> = runCatching {
         val clean = phoneNumber.trim()
         require(clean.isNotEmpty()) { "Phone number is empty." }
+        // Third-party app explicitly requested: no public call intent exists, so open its
+        // conversation with the person and let the user tap that app's call button.
+        val chatApp = ChatApps.byId(ctx, appId)
+        if (chatApp != null && chatApp.kind == ChatApps.Kind.DEEP_LINK) {
+            val intent = ChatApps.conversationIntent(ctx, chatApp, clean, null)
+                ?: error("${chatApp.label} could not open a conversation.")
+            launch(intent)
+            return@runCatching "Opened ${chatApp.label} chat with $clean — tap the call button there."
+        }
         val emergency = isEmergencyNumber(ctx, clean)
         val hasCallPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         val action = if (direct && !emergency && hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
@@ -54,11 +64,29 @@ object DeviceActions {
         phoneNumber: String,
         message: String,
         direct: Boolean,
+        appId: String = "",
         launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
     ): Result<String> = runCatching {
         val clean = phoneNumber.trim()
         require(clean.isNotEmpty()) { "Phone number is empty." }
         require(message.isNotBlank()) { "SMS text is empty." }
+        // Explicitly requested third-party app. SMS-capable apps get the draft as usual; deep-link
+        // apps open the conversation and (when they have no text extra) the draft is copied to the
+        // clipboard so it is one paste away instead of lost.
+        val chatApp = ChatApps.byId(ctx, appId)
+        if (chatApp != null) {
+            val intent = ChatApps.conversationIntent(ctx, chatApp, clean, message)
+                ?: error("${chatApp.label} could not open a conversation.")
+            if (!ChatApps.supportsPrefill(chatApp)) {
+                copyToClipboard(ctx, message)
+            }
+            launch(intent)
+            return@runCatching if (ChatApps.supportsPrefill(chatApp)) {
+                "Opened ${chatApp.label} with the text ready to send to $clean."
+            } else {
+                "Opened ${chatApp.label} chat with $clean — the message is copied, paste and send."
+            }
+        }
         val hasSmsPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
         if (direct && hasSmsPerm) {
             val sms = ctx.getSystemService(SmsManager::class.java) ?: error("SmsManager unavailable.")
@@ -75,6 +103,13 @@ object DeviceActions {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             launch(intent)
             "Opened SMS app with draft to $clean."
+        }
+    }
+
+    private fun copyToClipboard(ctx: Context, text: String) {
+        runCatching {
+            ctx.getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("Sovervox message", text))
         }
     }
 

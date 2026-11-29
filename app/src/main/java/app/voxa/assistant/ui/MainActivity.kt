@@ -70,6 +70,7 @@ import app.voxa.assistant.integrations.NotesClient
 import app.voxa.assistant.llm.ModelCatalog
 import app.voxa.assistant.llm.OpenAiClient
 import app.voxa.assistant.system.CalendarHelper
+import app.voxa.assistant.system.ChatApps
 import app.voxa.assistant.system.MediaLauncher
 import app.voxa.assistant.system.MessageBuffer
 import app.voxa.assistant.voice.LocalModelManager
@@ -299,6 +300,10 @@ private fun SettingsScreen(
             }
             res.onSuccess { cat ->
                 catalog = cat
+                if (cat.visionModels.isNotEmpty() && (cfg.visionModel.isBlank() || cfg.visionModel !in cat.visionModels)) {
+                    cfg = cfg.copy(visionModel = cat.visionModels.first())
+                    ConfigStore.save(ctx, cfg)
+                }
                 if (showStatus) {
                     llmTestOk = true
                     llmTestStatus = "Connected: ${cat.chatModels.size} chat/tool, ${cat.visionModels.size} vision, ${cat.sttModels.size} STT, ${cat.ttsModels.size} TTS models loaded."
@@ -403,11 +408,34 @@ private fun SettingsScreen(
                 Text("Battery / App Info")
             }
         }
-        val assistTextOn = runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_structure_enabled", 0) == 1 }.getOrDefault(false)
-        val assistShotOn = runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_screenshot_enabled", 0) == 1 }.getOrDefault(false)
+        var assistTick by remember { mutableIntStateOf(0) }
+        val assistTextOn = remember(assistTick) {
+            runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_structure_enabled", 0) == 1 }.getOrDefault(false)
+        }
+        val assistShotOn = remember(assistTick) {
+            runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_screenshot_enabled", 0) == 1 }.getOrDefault(false)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                when {
+                    assistTextOn && assistShotOn -> "Screen reading: text + screenshot ON"
+                    !assistTextOn && !assistShotOn -> "Screen reading: OFF (turn on both below)"
+                    !assistTextOn -> "Screen reading: text OFF"
+                    else -> "Screen reading: screenshot OFF"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (assistTextOn && assistShotOn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { assistTick++ }) { Text("Re-check") }
+        }
         if (!assistTextOn || !assistShotOn) {
             InlineTestBanner(
-                text = "Screen reading is off in Android settings. Tap 'Set Default Asst' above and turn on 'Use text from screen' and 'Use screenshot'.",
+                text = "Tap 'Set Default Asst' above and turn on 'Use text from screen' and 'Use screenshot' for Sovervox. Until then it cannot see the screen at all.",
                 ok = null,
             )
         }
@@ -1118,6 +1146,40 @@ private fun SettingsScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+
+        val installedChatApps = remember(statusText) { ChatApps.installed(ctx) }
+        if (installedChatApps.isNotEmpty()) {
+            val chatOptions = listOf("System default") + installedChatApps.map { "${it.label} (${it.packageName})" }
+            val callValue = installedChatApps.firstOrNull { it.id == cfg.preferredCallApp }?.let { "${it.label} (${it.packageName})" }
+                ?: "System default"
+            val msgValue = installedChatApps.firstOrNull { it.id == cfg.preferredMessageApp }?.let { "${it.label} (${it.packageName})" }
+                ?: "System default"
+            DropdownSelector(
+                label = "Call App",
+                selectedValue = callValue,
+                options = chatOptions,
+                onSelect = { chosen ->
+                    val app = installedChatApps.firstOrNull { "${it.label} (${it.packageName})" == chosen }
+                    cfg = cfg.copy(preferredCallApp = app?.id.orEmpty())
+                    ConfigStore.save(ctx, cfg)
+                },
+            )
+            DropdownSelector(
+                label = "Message App",
+                selectedValue = msgValue,
+                options = chatOptions,
+                onSelect = { chosen ->
+                    val app = installedChatApps.firstOrNull { "${it.label} (${it.packageName})" == chosen }
+                    cfg = cfg.copy(preferredMessageApp = app?.id.orEmpty())
+                    ConfigStore.save(ctx, cfg)
+                },
+            )
+            Text(
+                "System default keeps the normal dialer and SMS app. Sovervox only uses another app when you name it (\"text her on Signal\") or reply to a message that arrived there; these dropdowns are the fallback. Signal and Telegram open the chat (message copied to the clipboard); OpenBubbles and WhatsApp prefill the text.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         ToggleRow("Place call directly after tapping Call Now", cfg.directCallAfterConfirm) { cfg = cfg.copy(directCallAfterConfirm = it) }
         ToggleRow("Send SMS directly after tapping Send SMS", cfg.directSmsAfterConfirm) { cfg = cfg.copy(directSmsAfterConfirm = it) }
 

@@ -22,8 +22,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -85,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -202,20 +204,34 @@ fun AssistantOverlaySheet(
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp.coerceAtLeast(240.dp)
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null || ui.pendingUnlock != null
+    val isActive = ui.busy || ui.listening || ui.speaking || ui.pendingConfirmation != null ||
+        ui.pendingUnlock != null || ui.cameraMode
+
+    if (ui.cameraMode) {
+        CameraCaptureLayer(
+            onClose = { controller.exitCameraMode() },
+            onCaptured = { bmp -> controller.attachInlineCameraPhoto(bmp) },
+        )
+        return
+    }
+
     LaunchedEffect(isActive) {
         // Every time the assistant finishes speaking/listening/thinking, reset the 30s idle countdown
         lastInteractionMs = System.currentTimeMillis()
     }
-    LaunchedEffect(isActive, ui.messages.size, lastInteractionMs) {
+    LaunchedEffect(isActive) {
         if (isActive) return@LaunchedEffect
-        val remaining = 30_000L - (System.currentTimeMillis() - lastInteractionMs)
-        if (remaining > 0L) delay(remaining)
-        val latest = controller.state.value
-        val stillIdle = !latest.busy && !latest.listening && !latest.speaking &&
-            latest.pendingConfirmation == null && latest.pendingUnlock == null
-        if (stillIdle && System.currentTimeMillis() - lastInteractionMs >= 29_500L) {
-            onDismiss()
+        // Poll instead of sleeping once: a reply can take longer than the window, and hiding
+        // mid-turn cancels the request (onHide -> stopCurrent), losing the answer entirely.
+        while (true) {
+            val latest = controller.state.value
+            val busyNow = latest.busy || latest.listening || latest.speaking ||
+                latest.pendingConfirmation != null || latest.pendingUnlock != null
+            if (!busyNow && System.currentTimeMillis() - lastInteractionMs >= 45_000L) {
+                onDismiss()
+                return@LaunchedEffect
+            }
+            delay(1_000L)
         }
     }
 
@@ -230,14 +246,33 @@ fun AssistantOverlaySheet(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val rootView = androidx.compose.ui.platform.LocalView.current.rootView
+        // The session window is ADJUST_PAN, and whether (and how far) the system pans it varies.
+        // Padding by the raw IME height double-counts when it does pan (sheet lands at the top of
+        // the screen) and is required when it doesn't. Subtract the window's own vertical offset so
+        // the sheet's bottom always ends up exactly at the keyboard's top edge.
+        var rootOffsetY by remember { mutableIntStateOf(0) }
+        LaunchedEffect(rootView) {
+            val loc = IntArray(2)
+            while (true) {
+                rootView.getLocationOnScreen(loc)
+                rootOffsetY = loc[1]
+                delay(50)
+            }
+        }
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+        val bottomInsetPx = (imeBottomPx + rootOffsetY).coerceAtLeast(navBottomPx)
+        val bottomInset = with(density) { bottomInsetPx.toDp() }
         val sheetShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
         val topBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(bottom = bottomInset)
                 .statusBarsPadding()
                 .displayCutoutPadding()
-                .imePadding()
                 .wrapContentHeight()
                 .heightIn(max = maxSheetHeight)
                 .pointerInput(Unit) {
@@ -290,9 +325,8 @@ fun AssistantOverlaySheet(
                     onClose = onDismiss,
                     compact = true,
                     onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding(),
+                    // Bottom insets (nav bar / keyboard) are applied once by the sheet's surface.
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -311,9 +345,11 @@ fun AssistantChatPane(
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(ui.messages.size) {
+    LaunchedEffect(ui.messages.size, ui.pendingConfirmation) {
         if (ui.messages.isNotEmpty()) {
-            listState.animateScrollToItem(ui.messages.lastIndex)
+            // The confirmation card is the last list item when present; keep it in view.
+            val target = if (ui.pendingConfirmation != null) ui.messages.size else ui.messages.lastIndex
+            listState.animateScrollToItem(target)
         }
     }
 
@@ -384,8 +420,51 @@ fun AssistantChatPane(
             }
         }
 
+        // Android's own screen-reading switches (GrapheneOS defaults both to OFF). Without them the
+        // system never calls onHandleAssist/onHandleScreenshot, so Sovervox is blind until fixed.
+        if (ui.screenAccessOff && !ui.isDeviceLocked) {
+            Spacer(Modifier.height(6.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.ScreenshotMonitor, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Let Sovervox see the screen", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        ui.screenAccessDetail ?: "Android is not sharing the screen with Sovervox.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                onUserInteraction()
+                                controller.openScreenAccessSettings()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Open settings") }
+                        OutlinedButton(
+                            onClick = {
+                                onUserInteraction()
+                                controller.refreshScreenAccessState()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Re-check") }
+                    }
+                }
+            }
+        }
+
         // Screen context chip (only visible for live screen capture when unlocked — attached photos show as a thumbnail in the composer!)
-        if (ui.screenAvailable && !ui.hasAttachedPhoto && !ui.isDeviceLocked) {
+        if (!ui.isDeviceLocked && ui.screenAvailable && !ui.hasAttachedPhoto) {
             Spacer(Modifier.height(4.dp))
             FilterChip(
                 selected = ui.includeScreenOnNextTurn,
@@ -401,10 +480,11 @@ fun AssistantChatPane(
                     )
                 },
                 label = {
+                    val pkgLabel = ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty()
                     val labelText = when {
-                        ui.screenBlockedByDenylist && !ui.includeScreenOnNextTurn -> "Protected app — tap to explicitly share screen"
-                        ui.includeScreenOnNextTurn -> "Screen attached for next question" + (ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty())
-                        else -> "Ask about this screen" + (ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty())
+                        ui.screenBlockedByDenylist && !ui.includeScreenOnNextTurn -> "Protected app — tap to share screen$pkgLabel"
+                        ui.includeScreenOnNextTurn -> "Screen included$pkgLabel"
+                        else -> "Screen excluded — tap to include$pkgLabel"
                     }
                     Text(labelText)
                 },
@@ -442,22 +522,6 @@ fun AssistantChatPane(
                     }
                 }
             }
-        }
-
-        // Mandatory confirmation card for Calls, SMS, and Message Replies
-        ui.pendingConfirmation?.let { card ->
-            Spacer(Modifier.height(8.dp))
-            ConfirmationCard(
-                card = card,
-                onApprove = {
-                    onUserInteraction()
-                    controller.resolveConfirmation(true)
-                },
-                onCancel = {
-                    onUserInteraction()
-                    controller.resolveConfirmation(false)
-                },
-            )
         }
 
         // Message stream (in compact overlay mode, wraps tightly until conversation grows up to half screen)
@@ -511,6 +575,23 @@ fun AssistantChatPane(
                             controller.openExternalUrl(url)
                         },
                     )
+                }
+                // Mandatory confirmation card for Calls, SMS, and Message Replies. It belongs at
+                // the END of the conversation, right under the instruction that triggered it.
+                ui.pendingConfirmation?.let { card ->
+                    item(key = "pending_confirmation") {
+                        ConfirmationCard(
+                            card = card,
+                            onApprove = {
+                                onUserInteraction()
+                                controller.resolveConfirmation(true)
+                            },
+                            onCancel = {
+                                onUserInteraction()
+                                controller.resolveConfirmation(false)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -577,11 +658,11 @@ fun AssistantChatPane(
                     onClick = {
                         attachMenuOpen = false
                         onUserInteraction()
-                        // Only hide the sheet when the camera can actually open. While locked the
-                        // request just arms a pending unlock, so keep the popup up and let the user
-                        // see the "Unlock & Continue" card right here.
-                        if (!ui.isDeviceLocked) dismissOverlay()
-                        controller.requestCameraPhoto(fromOverlay = compact)
+                        // Launch FIRST, while the session is still shown: startAssistantActivity()
+                        // refuses a hidden session and then falls back to a plain app-context launch.
+                        // The in-overlay camera needs no hide at all.
+                        val stayedInOverlay = compact && controller.requestCameraPhoto(fromOverlay = compact)
+                        if (!ui.isDeviceLocked && !stayedInOverlay) dismissOverlay()
                     },
                     leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Take photo") },
@@ -591,8 +672,9 @@ fun AssistantChatPane(
                     onClick = {
                         attachMenuOpen = false
                         onUserInteraction()
-                        if (!ui.isDeviceLocked) dismissOverlay()
                         controller.requestGalleryPhoto(fromOverlay = compact)
+                        // Hide only after the picker activity has been created (still-shown session).
+                        if (!ui.isDeviceLocked) dismissOverlay()
                     },
                     leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Choose image") },
@@ -602,27 +684,32 @@ fun AssistantChatPane(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(
-                onClick = {
-                    onUserInteraction()
-                    attachMenuOpen = !attachMenuOpen
-                },
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (attachMenuOpen || ui.hasAttachedPhoto) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AddPhotoAlternate,
-                    contentDescription = "Attach photo or take picture",
-                    tint = if (attachMenuOpen || ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            // Symmetric composer geometry: a 48dp slot on BOTH sides holds the same 40dp circle,
+            // with an identical 8dp gap to the text field, so the pixel spacing cannot drift.
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                IconButton(
+                    onClick = {
+                        onUserInteraction()
+                        attachMenuOpen = !attachMenuOpen
+                    },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (attachMenuOpen || ui.hasAttachedPhoto) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddPhotoAlternate,
+                        contentDescription = "Attach photo or take picture",
+                        tint = if (attachMenuOpen || ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
+            Spacer(Modifier.width(8.dp))
             OutlinedTextField(
                 value = draft,
                 onValueChange = {
@@ -645,61 +732,74 @@ fun AssistantChatPane(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
             )
+            Spacer(Modifier.width(8.dp))
             // Inline mute / speak toggle (remembers last setting when unlocked; defaults to muted when locked)
-            IconButton(
-                onClick = {
-                    onUserInteraction()
-                    controller.toggleVoiceOutput()
-                },
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (ui.voiceOutputEnabled) MaterialTheme.colorScheme.surfaceVariant
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    ),
-            ) {
-                Icon(
-                    imageVector = if (ui.voiceOutputEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                    contentDescription = if (ui.voiceOutputEnabled) "Mute spoken replies" else "Speak replies aloud",
-                    tint = if (ui.voiceOutputEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (draft.isNotBlank()) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 IconButton(
                     onClick = {
                         onUserInteraction()
-                        val toSend = draft
-                        draft = ""
-                        controller.sendText(toSend)
+                        controller.toggleVoiceOutput()
                     },
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
-                }
-            } else {
-                val activeStop = ui.listening || ui.busy || ui.speaking
-                IconButton(
-                    onClick = {
-                        onUserInteraction()
-                        if (activeStop) controller.stopCurrent() else controller.startVoiceTurn()
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(
-                            if (ui.listening) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.primary,
+                            if (ui.voiceOutputEnabled) MaterialTheme.colorScheme.surfaceVariant
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         ),
                 ) {
                     Icon(
-                        if (activeStop) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (activeStop) "Stop" else "Speak",
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        imageVector = if (ui.voiceOutputEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = if (ui.voiceOutputEnabled) "Mute spoken replies" else "Speak replies aloud",
+                        tint = if (ui.voiceOutputEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                if (draft.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            onUserInteraction()
+                            val toSend = draft
+                            draft = ""
+                            controller.sendText(toSend)
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    val activeStop = ui.listening || ui.busy || ui.speaking
+                    IconButton(
+                        onClick = {
+                            onUserInteraction()
+                            if (activeStop) controller.stopCurrent() else controller.startVoiceTurn()
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (ui.listening) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                            ),
+                    ) {
+                        Icon(
+                            if (activeStop) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = if (activeStop) "Stop" else "Speak",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

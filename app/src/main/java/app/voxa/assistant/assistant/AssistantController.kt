@@ -21,6 +21,7 @@ import app.voxa.assistant.llm.ToolCallRequest
 import app.voxa.assistant.llm.ToolDefinitions
 import app.voxa.assistant.security.SecurityPolicy
 import app.voxa.assistant.system.CalendarHelper
+import app.voxa.assistant.system.ChatApps
 import app.voxa.assistant.system.ContactsHelper
 import app.voxa.assistant.system.DeviceActions
 import app.voxa.assistant.system.MediaLauncher
@@ -119,6 +120,11 @@ data class AssistantUiState(
     val hasAttachedPhoto: Boolean = false,
     val attachedPhoto: Bitmap? = null,
     val screenPackage: String? = null,
+    /** Full-screen in-overlay CameraX viewfinder (no separate activity/task). */
+    val cameraMode: Boolean = false,
+    /** Android's assistant screen-reading switches are off, so only voice/typed input is possible. */
+    val screenAccessOff: Boolean = false,
+    val screenAccessDetail: String? = null,
 )
 
 /**
@@ -220,13 +226,34 @@ class AssistantController(private val appContext: Context) {
         if (pending == null) return
         when (pending.action) {
             UnlockResumeAction.TAKE_PHOTO -> {
-                // The photo itself will be the next user turn — do NOT submit a fake photo prompt.
-                runCatching { launchExternal(QuickCaptureActivity.intent(appContext, fromOverlay = pending.fromOverlay)) }
-                    .onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
+                // Re-open the popup and go straight into its built-in viewfinder; the photo itself
+                // becomes the next user turn (no fake prompt).
+                val svc = VoxaVoiceInteractionService.instance
+                if (pending.fromOverlay && svc != null && hasCameraPermission()) {
+                    svc.showOverlay(fromKeyguard = false, autoListen = false, preservePhoto = true)
+                    _state.update { it.copy(cameraMode = true) }
+                } else {
+                    runCatching {
+                        launchExternal(
+                            QuickCaptureActivity.intent(
+                                appContext,
+                                fromOverlay = pending.fromOverlay,
+                                returnPackage = currentScreenPackage(),
+                            ),
+                        )
+                    }.onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
+                }
             }
             UnlockResumeAction.PICK_PHOTO -> {
-                runCatching { launchExternal(TrampolineActivity.pickPhotoIntent(appContext, fromOverlay = pending.fromOverlay)) }
-                    .onFailure { appendItem(ChatRole.ERROR, "Could not open photo picker: ${it.message}") }
+                runCatching {
+                    launchExternal(
+                        TrampolineActivity.pickPhotoIntent(
+                            appContext,
+                            fromOverlay = pending.fromOverlay,
+                            returnPackage = currentScreenPackage(),
+                        ),
+                    )
+                }.onFailure { appendItem(ChatRole.ERROR, "Could not open photo picker: ${it.message}") }
             }
             UnlockResumeAction.SUBMIT_PROMPT -> {
                 VoxaVoiceInteractionService.instance?.showOverlay(fromKeyguard = false, autoListen = false)
@@ -242,7 +269,11 @@ class AssistantController(private val appContext: Context) {
         appendItem(ChatRole.ERROR, message)
     }
 
-    fun requestCameraPhoto(fromOverlay: Boolean = false) {
+    /**
+     * @return true when the in-overlay camera was opened (so the caller must keep the popup up);
+     * false when a separate activity was launched (or the phone is locked) and the popup should hide.
+     */
+    fun requestCameraPhoto(fromOverlay: Boolean = false): Boolean {
         if (isDeviceLocked()) {
             pendingUnlockResume = PendingUnlockResume(
                 prompt = "Describe what I'm looking at",
@@ -252,11 +283,38 @@ class AssistantController(private val appContext: Context) {
                 fromOverlay = fromOverlay,
             )
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
-            return
+            return false
         }
-        runCatching { launchExternal(QuickCaptureActivity.intent(appContext, fromOverlay = fromOverlay)) }
+        // Preferred path: render the CameraX viewfinder inside the already-visible overlay window.
+        // No new task is created at all, so the app that was underneath stays exactly where it was.
+        if (fromOverlay && VoxaVoiceInteractionService.instance != null && hasCameraPermission()) {
+            stopCurrent()
+            _state.update { it.copy(cameraMode = true) }
+            return true
+        }
+        // Fallback: separate activity (asks for the permission itself, and also serves the full app).
+        runCatching { launchExternal(QuickCaptureActivity.intent(appContext, fromOverlay = fromOverlay, returnPackage = currentScreenPackage())) }
             .onFailure { appendItem(ChatRole.ERROR, "Could not launch camera: ${it.message}") }
+        return false
     }
+
+    fun exitCameraMode() {
+        _state.update { it.copy(cameraMode = false) }
+    }
+
+    /** Photo captured by the in-overlay camera. */
+    fun attachInlineCameraPhoto(bmp: Bitmap) {
+        attachCameraPhoto(bmp, label = "Camera photo")
+        _state.update { it.copy(cameraMode = false) }
+    }
+
+    private fun hasCameraPermission(): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.CAMERA) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Package that owned the screen when the overlay opened (used to restore it after a picker). */
+    fun currentScreenPackage(): String? =
+        screenSnapshot.packageName?.takeIf { it.isNotBlank() && it != appContext.packageName && it != "camera_photo" }
 
     fun requestGalleryPhoto(fromOverlay: Boolean = false) {
         if (isDeviceLocked()) {
@@ -270,9 +328,49 @@ class AssistantController(private val appContext: Context) {
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
             return
         }
-        runCatching { launchExternal(TrampolineActivity.pickPhotoIntent(appContext, fromOverlay = fromOverlay)) }
-            .onFailure { appendItem(ChatRole.ERROR, "Could not open photo picker: ${it.message}") }
+        runCatching {
+            launchExternal(
+                TrampolineActivity.pickPhotoIntent(
+                    appContext,
+                    fromOverlay = fromOverlay,
+                    returnPackage = currentScreenPackage(),
+                ),
+            )
+        }.onFailure { appendItem(ChatRole.ERROR, "Could not open image picker: ${it.message}") }
     }
+
+    /**
+     * Re-reads Android's two assistant screen-reading switches (per-user, in Default Digital
+     * Assistant settings) and surfaces them in the overlay. Both default to OFF on GrapheneOS,
+     * which silently stops onHandleAssist/onHandleScreenshot from ever firing.
+     */
+    fun refreshScreenAccessState() {
+        val textOn = runCatching {
+            android.provider.Settings.Secure.getInt(appContext.contentResolver, "assist_structure_enabled", 0) == 1
+        }.getOrDefault(false)
+        val shotOn = runCatching {
+            android.provider.Settings.Secure.getInt(appContext.contentResolver, "assist_screenshot_enabled", 0) == 1
+        }.getOrDefault(false)
+        val off = !textOn || !shotOn
+        val detail = when {
+            off && !textOn && !shotOn -> "Android is not sharing the screen: turn on both 'Use text from screen' and 'Use screenshot'."
+            off && !textOn -> "Android is not sharing screen text: turn on 'Use text from screen'."
+            off -> "Android is not sharing screenshots: turn on 'Use screenshot'."
+            else -> null
+        }
+        android.util.Log.i("VoxaScreen", "assist_structure_enabled=$textOn assist_screenshot_enabled=$shotOn")
+        _state.update { it.copy(screenAccessOff = off, screenAccessDetail = detail) }
+    }
+
+    fun openScreenAccessSettings() {
+        runCatching {
+            launchExternal(
+                Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
 
     fun attachCameraPhoto(bmp: Bitmap, label: String = "Camera photo") {
         screenSnapshot = ScreenContextSnapshot(
@@ -328,10 +426,13 @@ class AssistantController(private val appContext: Context) {
         val resolvedPkg = pkg ?: screenSnapshot.packageName
         val sensitive = SecurityPolicy.isSensitiveScreenPackage(resolvedPkg)
         screenSnapshot = screenSnapshot.copy(screenText = clean, packageName = resolvedPkg, isCameraPhoto = false)
+        android.util.Log.d("VoxaScreen", "assist text: pkg=${resolvedPkg ?: "?"} chars=${clean?.length ?: 0} sensitive=$sensitive")
         _state.update {
             it.copy(
                 screenAvailable = screenSnapshot.hasAny,
                 screenBlockedByDenylist = sensitive,
+                // Screen context is now part of the default turn; the chip is an opt-out.
+                includeScreenOnNextTurn = screenSnapshot.hasAny && !sensitive,
                 screenPackage = screenSnapshot.packageName,
                 hasAttachedPhoto = false,
                 attachedPhoto = null,
@@ -345,10 +446,12 @@ class AssistantController(private val appContext: Context) {
         if (screenSnapshot.isCameraPhoto) return
         val sensitive = SecurityPolicy.isSensitiveScreenPackage(screenSnapshot.packageName)
         screenSnapshot = screenSnapshot.copy(screenshot = bmp, isCameraPhoto = false)
+        android.util.Log.d("VoxaScreen", "assist screenshot: ${bmp?.width ?: 0}x${bmp?.height ?: 0} pkg=${screenSnapshot.packageName ?: "?"}")
         _state.update {
             it.copy(
                 screenAvailable = screenSnapshot.hasAny,
                 screenBlockedByDenylist = sensitive,
+                includeScreenOnNextTurn = screenSnapshot.hasAny && !sensitive,
                 screenPackage = screenSnapshot.packageName,
             )
         }
@@ -435,6 +538,8 @@ class AssistantController(private val appContext: Context) {
             scope.launch(Dispatchers.IO) { speech.local.prewarmStt() }
         }
         activeJob = scope.launch {
+            val myJob = kotlin.coroutines.coroutineContext[Job]
+            fun stillCurrent() = activeJob === myJob
             try {
                 val wav = withContext(Dispatchers.IO) {
                     // Brief yield if WakeWordService is releasing AudioRecord
@@ -445,6 +550,7 @@ class AssistantController(private val appContext: Context) {
                         _state.update { it.copy(amplitude = amp) }
                     }
                 }
+                if (!stillCurrent()) return@launch
                 _state.update { it.copy(listening = false, amplitude = 0f) }
                 if (wav == null) {
                     _state.update { it.copy(busy = false, statusLine = null) }
@@ -454,6 +560,9 @@ class AssistantController(private val appContext: Context) {
                 val transcript = withContext(Dispatchers.IO) {
                     speech.transcribe(cfg, apiKey, wav)
                 }
+                // A typed message can arrive while the recognizer is still finishing; its
+                // continuation must not reset busy/status or submit the stale transcript.
+                if (!stillCurrent()) return@launch
                 transcript.onSuccess { text ->
                     if (text.isBlank()) {
                         _state.update { it.copy(busy = false, statusLine = null) }
@@ -568,6 +677,16 @@ class AssistantController(private val appContext: Context) {
             markSessionTainted(lockedNow)
         }
 
+        // Screenshots go to the vision model when one is configured. Text still goes regardless.
+        val snapshotForTurn = if (wantsScreen) {
+            if (!screenSnapshot.isCameraPhoto && screenSnapshot.screenshot != null && cfg.visionModel.isBlank()) {
+                screenSnapshot.copy(screenshot = null)
+            } else {
+                screenSnapshot
+            }
+        } else {
+            null
+        }
         val sentPhoto = if (wantsScreen && screenSnapshot.isCameraPhoto) screenSnapshot.screenshot else null
         appendItem(ChatRole.USER, userText, attachedScreen = wantsScreen && sentPhoto == null, photoPreview = sentPhoto, locked = lockedNow)
         _state.update {
@@ -581,7 +700,6 @@ class AssistantController(private val appContext: Context) {
             )
         }
 
-        val snapshotForTurn = if (wantsScreen) screenSnapshot else null
         if (screenSnapshot.isCameraPhoto && wantsScreen) {
             clearScreenContext()
         }
@@ -599,12 +717,14 @@ class AssistantController(private val appContext: Context) {
         val hasNc = cfg.nextcloudUrl.isNotBlank() && cfg.nextcloudUsername.isNotBlank() && SecretStore.has(appContext, ConfigStore.SECRET_NEXTCLOUD_PASS)
         val hasSearx = cfg.searxngUrl.isNotBlank()
         val hasNotif = MessageBuffer.isEnabled(appContext) && !lockedNow
+        val chatApps = ChatApps.installed(appContext).map { it.id to it.label }
 
         val tools = ToolDefinitions.all(
             includeHomeAssistant = hasHa,
             includeNextcloud = hasNc,
             includeSearxng = hasSearx,
             includeNotifications = hasNotif,
+            chatApps = chatApps,
         )
 
         var steps = 0
@@ -617,6 +737,10 @@ class AssistantController(private val appContext: Context) {
             }
 
             val result = withContext(Dispatchers.IO) {
+                android.util.Log.d(
+                    "VoxaChat",
+                    "turn step=$steps model=$modelToUse screen=$wantsScreen shot=${snapshotForTurn?.screenshot != null} photo=${sentPhoto != null}",
+                )
                 llm.chat(
                     baseUrl = cfg.llmBaseUrl,
                     apiKey = apiKey,
@@ -630,6 +754,7 @@ class AssistantController(private val appContext: Context) {
 
             when (result) {
                 is LlmTurnResult.Error -> {
+                    android.util.Log.w("VoxaChat", "turn failed (model=$modelToUse): ${result.message}")
                     appendItem(ChatRole.ERROR, result.message, locked = lockedNow)
                     _state.update { it.copy(busy = false, statusLine = null) }
                     return
@@ -743,6 +868,8 @@ class AssistantController(private val appContext: Context) {
             "make_call" -> {
                 val name = args.optString("recipient_name").trim()
                 val rawNum = args.optString("phone_number").trim()
+                val chatApp = ChatApps.byId(appContext, args.optString("app").ifBlank { cfg.preferredCallApp })
+                val channel = chatApp?.label ?: "Phone"
                 val resolution = resolvePhoneTarget(name, rawNum)
                 when (resolution) {
                     is ContactResolution.NotFound -> return "Error: Could not find a phone number for '$name'." to false
@@ -752,9 +879,13 @@ class AssistantController(private val appContext: Context) {
                         val approved = awaitUserConfirmation(
                             PendingConfirmation(
                                 kind = ConfirmKind.CALL,
-                                title = "Call $resolvedName?",
-                                subtitle = resolvedNumber,
-                                confirmLabel = if (cfg.directCallAfterConfirm) "Call Now" else "Open Dialer",
+                                title = if (chatApp == null) "Call $resolvedName?" else "Call $resolvedName on ${chatApp.label}?",
+                                subtitle = "$resolvedNumber · via $channel",
+                                confirmLabel = when {
+                                    chatApp != null -> "Open ${chatApp.label}"
+                                    cfg.directCallAfterConfirm -> "Call Now"
+                                    else -> "Open Dialer"
+                                },
                             ),
                             cfg = cfg,
                             spokenInput = spokenInput,
@@ -763,7 +894,13 @@ class AssistantController(private val appContext: Context) {
                             appendItem(ChatRole.TOOL_NOTE, "Cancelled call to $resolvedName.", locked = locked)
                             return "User cancelled the call." to false
                         }
-                        val res = DeviceActions.placeCall(appContext, resolvedNumber, direct = cfg.directCallAfterConfirm, launch = ::launchExternal)
+                        val res = DeviceActions.placeCall(
+                            appContext,
+                            resolvedNumber,
+                            direct = cfg.directCallAfterConfirm,
+                            appId = chatApp?.id.orEmpty(),
+                            launch = ::launchExternal,
+                        )
                         res.fold(
                             onSuccess = {
                                 appendItem(ChatRole.TOOL_NOTE, it, locked = locked)
@@ -779,35 +916,48 @@ class AssistantController(private val appContext: Context) {
                 val name = args.optString("recipient_name").trim()
                 val rawNum = args.optString("phone_number").trim()
                 val msg = args.optString("message").trim()
-                if (msg.isEmpty()) return "Error: SMS message cannot be empty." to false
+                val chatApp = ChatApps.byId(appContext, args.optString("app").ifBlank { cfg.preferredMessageApp })
+                if (msg.isEmpty()) return "Error: message cannot be empty." to false
                 val resolution = resolvePhoneTarget(name, rawNum)
                 when (resolution) {
                     is ContactResolution.NotFound -> return "Error: Could not find a phone number for '$name'." to false
                     is ContactResolution.Ambiguous -> return resolution.guidance to false
                     is ContactResolution.Resolved -> {
                         val (resolvedName, resolvedNumber) = resolution.displayName to resolution.phoneNumber
+                        val confirmLabel = when {
+                            chatApp == null -> if (cfg.directSmsAfterConfirm) "Send SMS" else "Open Draft"
+                            ChatApps.supportsPrefill(chatApp) -> "Open ${chatApp.label}"
+                            else -> "Open ${chatApp.label} (copy)"
+                        }
                         val approved = awaitUserConfirmation(
                             PendingConfirmation(
                                 kind = ConfirmKind.SMS,
-                                title = "Text $resolvedName?",
-                                subtitle = resolvedNumber,
+                                title = if (chatApp == null) "Text $resolvedName?" else "Text $resolvedName on ${chatApp.label}?",
+                                subtitle = chatApp?.let { "$resolvedNumber · via ${it.label}" } ?: resolvedNumber,
                                 bodyPreview = msg,
-                                confirmLabel = if (cfg.directSmsAfterConfirm) "Send SMS" else "Open Draft",
+                                confirmLabel = confirmLabel,
                             ),
                             cfg = cfg,
                             spokenInput = spokenInput,
                         )
                         if (!approved) {
                             appendItem(ChatRole.TOOL_NOTE, "Cancelled text to $resolvedName.", locked = locked)
-                            return "User cancelled sending the SMS." to false
+                            return "User cancelled sending the message." to false
                         }
-                        val res = DeviceActions.sendSms(appContext, resolvedNumber, msg, direct = cfg.directSmsAfterConfirm, launch = ::launchExternal)
+                        val res = DeviceActions.sendSms(
+                            appContext,
+                            resolvedNumber,
+                            msg,
+                            direct = cfg.directSmsAfterConfirm,
+                            appId = chatApp?.id.orEmpty(),
+                            launch = ::launchExternal,
+                        )
                         res.fold(
                             onSuccess = {
                                 appendItem(ChatRole.TOOL_NOTE, it, locked = locked)
                                 it
                             },
-                            onFailure = { "Error sending SMS: ${it.message}" },
+                            onFailure = { "Error sending message: ${it.message}" },
                         )
                     }
                 }
@@ -1454,6 +1604,8 @@ class AssistantController(private val appContext: Context) {
             - Before calling, texting, or emailing a named person, call lookup_contact first unless a number/email was provided. If lookup_contact returns match_confidence="fuzzy" or multiple similar people, ask the user to clarify who they meant before calling or texting.
             - ONLY call navigate_to when the user explicitly asks for directions, navigation, or to open a place on a map — never call it for general questions.
             - make_call, send_sms, and reply_to_message automatically prompt the user with a native confirmation card; call them directly when asked.
+            - Calls and texts default to the phone's normal dialer and default SMS app. Pass the optional `app` argument ONLY when the user names a messaging app (e.g. "text her on Signal") or when replying to a message that list_recent_messages showed arrived in that app. Otherwise omit `app`.
+            - reply_to_message sends inside the app the notification came from; prefer it over send_sms when a recent message is available.
             - Use list_calendar_events / add_calendar_event / update_calendar_event / delete_calendar_event for calendar events (synced via DAVx5).
             - Use add_note / search_notes for the user's configured notes app (${NotesBackend.of(cfg.notesBackend).label}).
             - Use get_weather for weather forecasts without needing web search.
@@ -1464,7 +1616,7 @@ class AssistantController(private val appContext: Context) {
             - Use navigate_to to geocode and open HERE WeGo Maps.
             ${if (hasNc) "- Use list_reminders / add_reminder / complete_reminder for Nextcloud reminders (Tasks.org)." else ""}
             ${if (hasHa) "- For smart home control, call ha_list_entities first if you are unsure of the exact entity_id, then ha_call_service." else ""}
-            When screen text, a screenshot, or a camera photo is attached, use it to answer the user's question.
+            The screen (text + screenshot) is attached automatically while the phone is unlocked unless the user opted out or the app is on the sensitive denylist; use it directly without asking for a screenshot. When a camera photo is attached, also use it.
             $lockNote$extra
         """.trimIndent()
     }

@@ -140,6 +140,9 @@ data class VoxaConfig(
     val nominatimUrl: String = "https://nominatim.openstreetmap.org",
     val directCallAfterConfirm: Boolean = true,
     val directSmsAfterConfirm: Boolean = true,
+    /** Blank = system dialer / default SMS app. Otherwise a [ChatApps] id chosen by the user. */
+    val preferredCallApp: String = "",
+    val preferredMessageApp: String = "",
     val preferredClockPackage: String = "com.google.android.deskclock",
     val preferredMapsPackage: String = "com.here.app.maps",
     val preferredMusicPackage: String = "com.apple.android.music",
@@ -203,6 +206,8 @@ object ConfigStore {
                 nominatimUrl = j.optString("nominatimUrl", "https://nominatim.openstreetmap.org"),
                 directCallAfterConfirm = j.optBoolean("directCallAfterConfirm", true),
                 directSmsAfterConfirm = j.optBoolean("directSmsAfterConfirm", true),
+                preferredCallApp = j.optString("preferredCallApp", ""),
+                preferredMessageApp = j.optString("preferredMessageApp", ""),
                 preferredClockPackage = j.optString("preferredClockPackage", "com.google.android.deskclock"),
                 preferredMapsPackage = j.optString("preferredMapsPackage", "com.here.app.maps"),
                 preferredMusicPackage = j.optString("preferredMusicPackage", "com.apple.android.music"),
@@ -255,6 +260,8 @@ object ConfigStore {
             put("nominatimUrl", cfg.nominatimUrl.trim().trimEnd('/'))
             put("directCallAfterConfirm", cfg.directCallAfterConfirm)
             put("directSmsAfterConfirm", cfg.directSmsAfterConfirm)
+            put("preferredCallApp", cfg.preferredCallApp.trim())
+            put("preferredMessageApp", cfg.preferredMessageApp.trim())
             put("preferredClockPackage", cfg.preferredClockPackage.trim())
             put("preferredMapsPackage", cfg.preferredMapsPackage.trim())
             put("preferredMusicPackage", cfg.preferredMusicPackage.trim())

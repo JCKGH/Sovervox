@@ -76,12 +76,14 @@ import app.voxa.assistant.voice.VoxaVoiceInteractionService
 class QuickCaptureActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_FROM_OVERLAY = "extra_from_overlay"
-        private const val RETURN_DELAY_MS = 180L
+        private const val EXTRA_RETURN_PACKAGE = "extra_return_package"
+        private const val RETURN_DELAY_MS = 260L
         private const val MAX_PHOTO_DIM = 1600
 
-        fun intent(ctx: Context, fromOverlay: Boolean): Intent =
+        fun intent(ctx: Context, fromOverlay: Boolean, returnPackage: String? = null): Intent =
             Intent(ctx, QuickCaptureActivity::class.java).apply {
                 putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
+                putExtra(EXTRA_RETURN_PACKAGE, returnPackage)
                 // MULTIPLE_TASK actually builds the fresh transient task behind taskAffinity="".
                 addFlags(
                     if (fromOverlay) {
@@ -94,6 +96,7 @@ class QuickCaptureActivity : ComponentActivity() {
     }
 
     private var launchedFromOverlay = false
+    private var returnPackage: String? = null
     private var lensFacing = CameraSelector.LENS_FACING_BACK
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
@@ -122,6 +125,7 @@ class QuickCaptureActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         launchedFromOverlay = intent?.getBooleanExtra(EXTRA_FROM_OVERLAY, false) ?: false
+        returnPackage = intent?.getStringExtra(EXTRA_RETURN_PACKAGE)
 
         if (hasCameraPermission()) {
             setContent { QuickCaptureRoot() }
@@ -273,7 +277,7 @@ class QuickCaptureActivity : ComponentActivity() {
 
     /** Optional fallback to the user's own camera app (keeps its review UI). */
     private fun openSystemCamera() {
-        val trampoline = TrampolineActivity.cameraIntent(this, fromOverlay = launchedFromOverlay)
+        val trampoline = TrampolineActivity.cameraIntent(this, fromOverlay = launchedFromOverlay, returnPackage = returnPackage)
         startActivity(trampoline)
         finishTrampoline()
     }
@@ -290,6 +294,7 @@ class QuickCaptureActivity : ComponentActivity() {
     private fun closeAndReturn() {
         if (launchedFromOverlay) {
             finishAndRemoveTask()
+            bringBackPreviousApp()
             val svc = VoxaVoiceInteractionService.instance
             if (svc != null) {
                 Handler(Looper.getMainLooper()).postDelayed(
@@ -304,19 +309,32 @@ class QuickCaptureActivity : ComponentActivity() {
                 )
                 return
             }
-            finish()
-            return
         }
         finish()
-        startActivity(
-            Intent(this, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                )
-            },
+        if (!launchedFromOverlay) {
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    )
+                },
+            )
+        }
+    }
+
+    /** Best-effort restore of the app/home screen that was under the popup. */
+    private fun bringBackPreviousApp() {
+        val pkg = returnPackage?.takeIf { it.isNotBlank() && it != packageName }
+        val back = pkg?.let { runCatching { packageManager.getLaunchIntentForPackage(it) }.getOrNull() }
+            ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        back.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
+        runCatching { startActivity(back) }
     }
 }
 

@@ -34,8 +34,12 @@ class TrampolineActivity : ComponentActivity() {
         const val ACTION_CAPTURE_PHOTO = "app.voxa.assistant.action.CAPTURE_PHOTO"
         const val ACTION_PICK_PHOTO = "app.voxa.assistant.action.PICK_PHOTO"
         const val EXTRA_FROM_OVERLAY = "extra_from_overlay"
+        const val EXTRA_RETURN_PACKAGE = "extra_return_package"
         private const val STATE_PHOTO_PATH = "state_photo_path"
         private const val STATE_FROM_OVERLAY = "state_from_overlay"
+        private const val STATE_RETURN_PACKAGE = "state_return_package"
+        /** Let the restored activity/task settle before the popup re-attaches over it. */
+        private const val OVERLAY_RETURN_DELAY_MS = 260L
 
         fun unlockIntent(ctx: Context): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
@@ -43,17 +47,19 @@ class TrampolineActivity : ComponentActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
 
-        fun cameraIntent(ctx: Context, fromOverlay: Boolean): Intent =
+        fun cameraIntent(ctx: Context, fromOverlay: Boolean, returnPackage: String? = null): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
                 action = ACTION_CAPTURE_PHOTO
                 putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
+                putExtra(EXTRA_RETURN_PACKAGE, returnPackage)
                 addFlags(launchFlags(fromOverlay))
             }
 
-        fun pickPhotoIntent(ctx: Context, fromOverlay: Boolean): Intent =
+        fun pickPhotoIntent(ctx: Context, fromOverlay: Boolean, returnPackage: String? = null): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
                 action = ACTION_PICK_PHOTO
                 putExtra(EXTRA_FROM_OVERLAY, fromOverlay)
+                putExtra(EXTRA_RETURN_PACKAGE, returnPackage)
                 addFlags(launchFlags(fromOverlay))
             }
 
@@ -72,6 +78,7 @@ class TrampolineActivity : ComponentActivity() {
 
     private var tempPhotoPath: String? = null
     private var launchedFromOverlay: Boolean = false
+    private var returnPackage: String? = null
 
     /** Leaves no empty task behind when the overlay started us. */
     private fun finishTrampoline() {
@@ -125,9 +132,11 @@ class TrampolineActivity : ComponentActivity() {
 
     private fun returnToCaller(autoListen: Boolean) {
         if (launchedFromOverlay) {
-            // Drop this transient task FIRST so Android returns to whatever app/home screen was
-            // underneath (never MainActivity), then pop the overlay right back up over it.
+            // Drop this transient task FIRST, then put the app that owned the screen back in front
+            // before re-opening the popup, so the user lands exactly where they started (and never
+            // on a blank screen or in MainActivity).
             finishAndRemoveTask()
+            bringBackPreviousApp()
             val svc = app.voxa.assistant.voice.VoxaVoiceInteractionService.instance
             if (svc != null) {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
@@ -138,7 +147,7 @@ class TrampolineActivity : ComponentActivity() {
                             preservePhoto = true,
                         )
                     },
-                    180L,
+                    OVERLAY_RETURN_DELAY_MS,
                 )
                 return
             }
@@ -155,6 +164,22 @@ class TrampolineActivity : ComponentActivity() {
                 )
             },
         )
+    }
+
+    /**
+     * Best-effort restore of the screen underneath. `REORDER_TO_FRONT` brings an existing task
+     * forward without recreating it; if the package is gone, fall back to the home screen.
+     */
+    private fun bringBackPreviousApp() {
+        val pkg = returnPackage?.takeIf { it.isNotBlank() && it != packageName }
+        val back = pkg?.let { runCatching { packageManager.getLaunchIntentForPackage(it) }.getOrNull() }
+            ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        back.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        runCatching { startActivity(back) }
     }
 
     private fun decodeDownscaledFile(path: String, maxDim: Int = 1600): Bitmap? = runCatching {
@@ -184,6 +209,7 @@ class TrampolineActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PHOTO_PATH, tempPhotoPath)
         outState.putBoolean(STATE_FROM_OVERLAY, launchedFromOverlay)
+        outState.putString(STATE_RETURN_PACKAGE, returnPackage)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -192,6 +218,8 @@ class TrampolineActivity : ComponentActivity() {
         launchedFromOverlay = savedInstanceState?.getBoolean(STATE_FROM_OVERLAY)
             ?: intent?.getBooleanExtra(EXTRA_FROM_OVERLAY, false)
             ?: false
+        returnPackage = savedInstanceState?.getString(STATE_RETURN_PACKAGE)
+            ?: intent?.getStringExtra(EXTRA_RETURN_PACKAGE)
         if (savedInstanceState != null) {
             // Activity was recreated while camera / photo picker was open — wait for ActivityResult callback!
             return

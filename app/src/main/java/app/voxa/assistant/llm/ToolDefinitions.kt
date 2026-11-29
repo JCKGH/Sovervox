@@ -44,7 +44,16 @@ object ToolDefinitions {
         includeNextcloud: Boolean,
         includeSearxng: Boolean,
         includeNotifications: Boolean,
+        chatApps: List<Pair<String, String>> = emptyList(),
     ): JSONArray = JSONArray().apply {
+        val appIds = chatApps.map { it.first }
+        val appHelp = if (chatApps.isEmpty()) {
+            "Omit `app` to use the system dialer / default SMS app."
+        } else {
+            "Optional `app`: omit for the system dialer or default SMS app. Pass one of " +
+                chatApps.joinToString(", ") { "${it.first}=${it.second}" } +
+                " only when the user names that app, or when replying to a message that arrived there."
+        }
         // Contacts, calls, SMS
         put(
             fn(
@@ -57,10 +66,11 @@ object ToolDefinitions {
         put(
             fn(
                 "make_call",
-                "Initiate a phone call to a person or phone number. The app will show a confirmation button before dialing.",
+                "Initiate a phone call to a person or phone number. The app will show a confirmation button before dialing. $appHelp Third-party apps open the conversation for the user to tap call.",
                 mapOf(
                     "recipient_name" to prop("string", "Display name of the person to call"),
                     "phone_number" to prop("string", "Phone number to dial (or leave empty to resolve from recipient_name)"),
+                    "app" to prop("string", "Optional calling app id; omit for the system dialer", appIds.ifEmpty { null }),
                 ),
                 listOf("recipient_name"),
             ),
@@ -68,11 +78,12 @@ object ToolDefinitions {
         put(
             fn(
                 "send_sms",
-                "Send an SMS text message to a person or phone number. The app will show a confirmation card with the exact recipient and text before sending.",
+                "Send a text message to a person or phone number. The app will show a confirmation card with the exact recipient and text before sending. $appHelp",
                 mapOf(
                     "recipient_name" to prop("string", "Display name of the recipient"),
                     "phone_number" to prop("string", "Phone number (optional if recipient_name matches a contact)"),
-                    "message" to prop("string", "Exact SMS message text"),
+                    "message" to prop("string", "Exact message text"),
+                    "app" to prop("string", "Optional messaging app id; omit for the default SMS app", appIds.ifEmpty { null }),
                 ),
                 listOf("recipient_name", "message"),
             ),

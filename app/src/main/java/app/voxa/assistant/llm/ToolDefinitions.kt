@@ -216,12 +216,20 @@ object ToolDefinitions {
         put(
             fn(
                 "set_timer",
-                "Start a countdown timer in the phone's Clock app (e.g. Google Clock).",
+                "Start a countdown timer that rings reliably (its own exact alarm, works while locked/Doze). " +
+                    "Convert the user's duration to seconds yourself, e.g. 'a few minutes' = 180.",
                 mapOf(
                     "seconds" to prop("integer", "Duration in seconds"),
                     "label" to prop("string", "Optional timer label"),
                 ),
                 listOf("seconds"),
+            ),
+        )
+        put(
+            fn(
+                "cancel_timer",
+                "Cancel the running countdown timer(s).",
+                emptyMap(),
             ),
         )
 

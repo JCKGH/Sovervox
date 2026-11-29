@@ -590,6 +590,8 @@ class AssistantController(private val appContext: Context) {
 
     private fun speakIfAllowed(cfg: VoxaConfig, apiKey: String?, text: String, followUpEligible: Boolean = false) {
         if (!_state.value.voiceOutputEnabled) {
+            // Nothing will be spoken, so nothing else will release the wake listener for this turn.
+            WakeWordService.resumeAfterTurn()
             if (followUpEligible && cfg.followUpConversationMode && speech.hasRecordPermission()) {
                 scope.launch { startVoiceTurn() }
             }
@@ -1199,6 +1201,16 @@ class AssistantController(private val appContext: Context) {
                 )
             }
 
+            "cancel_timer" -> {
+                DeviceActions.cancelTimers(appContext).fold(
+                    onSuccess = {
+                        appendItem(ChatRole.TOOL_NOTE, it)
+                        it
+                    },
+                    onFailure = { "Error cancelling timer: ${it.message}" },
+                )
+            }
+
             "navigate_to" -> {
                 val dest = args.optString("destination").trim()
                 val mode = args.optString("mode", "driving")
@@ -1609,7 +1621,7 @@ class AssistantController(private val appContext: Context) {
             - Use list_calendar_events / add_calendar_event / update_calendar_event / delete_calendar_event for calendar events (synced via DAVx5).
             - Use add_note / search_notes for the user's configured notes app (${NotesBackend.of(cfg.notesBackend).label}).
             - Use get_weather for weather forecasts without needing web search.
-            - Use set_alarm / dismiss_alarm / set_timer for Google Clock alarms and timers.
+            - Use set_alarm / dismiss_alarm for Clock alarms. Use set_timer / cancel_timer for countdowns: convert the phrase to seconds ("a few minutes" ≈ 180) and never claim it succeeded unless the tool returned success.
             - Use set_dnd / set_volume / open_settings_panel / set_flashlight / media_control for device controls.
             - Use play_music for any music request (Apple Music by default): pass the song/artist/album/playlist/genre as `query` with `type`, or no query for plain "play music". Use play_podcast for podcasts (AntennaPod by default), passing the show or episode name, or no query to resume the current episode. Both work while the phone is locked, so never route them through open_app.
             - Use take_photo if the user asks you to look at something with their camera and no photo is attached yet.

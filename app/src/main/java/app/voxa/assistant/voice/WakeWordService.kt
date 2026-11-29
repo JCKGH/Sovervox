@@ -21,6 +21,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import app.voxa.assistant.VoxaApp
 import app.voxa.assistant.config.ConfigStore
+import app.voxa.assistant.system.TimerScheduler
 import app.voxa.assistant.ui.MainActivity
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -298,8 +299,25 @@ class WakeWordService : Service() {
             var lastTriggerMs = 0L
             var preferMic = false
 
+            var pausedSince = 0L
             while (!stopFlag) {
                 if (pausedForTurn) {
+                    // Watchdog: if whatever paused the listener already finished and forgot to
+                    // resume it, un-pause instead of staying deaf until the next overlay show.
+                    val nowPaused = System.currentTimeMillis()
+                    if (pausedSince == 0L) {
+                        pausedSince = nowPaused
+                    } else if (nowPaused - pausedSince > 1_500L) {
+                        val st = runCatching { VoxaApp.instance.controller.state.value }.getOrNull()
+                        val stillBusy = st != null && (st.busy || st.listening || st.speaking ||
+                            st.pendingConfirmation != null || st.pendingUnlock != null)
+                        if (!stillBusy) {
+                            android.util.Log.w("VoxaWake", "Wake listener was left paused with no active turn — resuming")
+                            pausedForTurn = false
+                            pausedSince = 0L
+                            continue
+                        }
+                    }
                     stream?.release()
                     stream = null
                     vad.reset()
@@ -695,6 +713,8 @@ class WakeWordBootReceiver : BroadcastReceiver() {
             if (cfg.wakeWordEnabled) {
                 WakeWordService.start(context.applicationContext)
             }
+            // Countdown timers survive a reboot; re-arm or ring the ones that already expired.
+            runCatching { TimerScheduler.restore(context.applicationContext) }
         }
     }
 }

@@ -158,19 +158,14 @@ object DeviceActions {
         ctx: Context,
         seconds: Int,
         label: String?,
-        clockPackage: String,
-        launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-    ): Result<String> = runCatching {
-        require(seconds > 0) { "Timer duration must be positive." }
-        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            if (!label.isNullOrBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (clockPackage.isNotBlank() && isInstalled(ctx, clockPackage)) setPackage(clockPackage)
-        }
-        launch(intent)
-        "Started timer for ${formatDuration(seconds)}" + (label?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()) + "."
+        @Suppress("UNUSED_PARAMETER") clockPackage: String,
+        @Suppress("UNUSED_PARAMETER") launch: (Intent) -> Unit = {},
+    ): Result<String> = TimerScheduler.schedule(ctx, seconds, label)
+
+    /** Cancel every running Sovervox timer. */
+    fun cancelTimers(ctx: Context): Result<String> = runCatching {
+        val n = TimerScheduler.cancelAll(ctx)
+        if (n == 0) "No timer was running." else "Cancelled $n timer${if (n == 1) "" else "s"}."
     }
 
     /**

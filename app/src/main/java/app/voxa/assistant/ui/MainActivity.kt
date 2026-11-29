@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
             setTurnScreenOn(true)
         }
         handleIncomingSharedImage(intent)
+        maybeShowTimerFired(intent)
 
         setContent {
             var useDynamicColors by remember { mutableStateOf(ConfigStore.load(this).useDynamicColors) }
@@ -112,8 +113,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun maybeShowTimerFired(intent: Intent?) {
+        if (intent?.getBooleanExtra(app.voxa.assistant.system.TimerScheduler.EXTRA_TIMER_FIRED, false) != true) return
+        intent.removeExtra(app.voxa.assistant.system.TimerScheduler.EXTRA_TIMER_FIRED)
+        android.util.Log.d("VoxaTimer", "timer fired intent received — showing dialog, finishing=${isFinishing}")
+        runCatching {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Timer done")
+                .setMessage("Your timer has finished.")
+                .setPositiveButton("Stop", null)
+                .show()
+        }.onFailure { android.util.Log.w("VoxaTimer", "dialog failed: $it") }
+    }
+
     override fun onResume() {
         super.onResume()
+        maybeShowTimerFired(intent)
         VoxaApp.instance.controller.refreshVoiceOutputState()
     }
 
@@ -121,6 +136,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingSharedImage(intent)
+        maybeShowTimerFired(intent)
         if (intent.action == Intent.ACTION_VOICE_COMMAND) {
             VoxaApp.instance.controller.startVoiceTurn()
         }

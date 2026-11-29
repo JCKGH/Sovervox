@@ -111,9 +111,6 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
             )
             @Suppress("DEPRECATION")
             w.setDecorFitsSystemWindows(false)
-            // Also strip every inset type from the layout params: the session framework fits the
-            // nav bar again when it adds the window, which leaves a system scrim strip at the bottom.
-            runCatching { w.attributes = w.attributes.apply { fitInsetsTypes = 0 } }
             @Suppress("DEPRECATION")
             w.navigationBarColor = android.graphics.Color.TRANSPARENT
             @Suppress("DEPRECATION")
@@ -129,11 +126,6 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                         WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED,
                 )
-                // The framework re-applies its own navigation-bar styling when the session window
-                // is added, leaving a dark scrim strip over the sheet's bottom edge. Re-assert.
-                @Suppress("DEPRECATION")
-                w.navigationBarColor = android.graphics.Color.TRANSPARENT
-                w.isNavigationBarContrastEnforced = false
             }
             w.decorView.setViewTreeLifecycleOwner(this)
             w.decorView.setViewTreeSavedStateRegistryOwner(this)

@@ -254,6 +254,10 @@ private fun MainShell(
                 SettingsScreen(
                     useDynamicColors = useDynamicColors,
                     onDynamicColorsChanged = onDynamicColorsChanged,
+                    onHistoryChanged = { enabled ->
+                        historyEnabled = enabled
+                        if (!enabled && tab == 1) tab = 0
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(bottom = inner.calculateBottomPadding())
@@ -264,6 +268,7 @@ private fun MainShell(
             2 -> SettingsScreen(
                 useDynamicColors = useDynamicColors,
                 onDynamicColorsChanged = onDynamicColorsChanged,
+                onHistoryChanged = { historyEnabled = it },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = inner.calculateBottomPadding())
@@ -420,6 +425,7 @@ private fun relativeTime(ms: Long): String {
 private fun SettingsScreen(
     useDynamicColors: Boolean,
     onDynamicColorsChanged: (Boolean) -> Unit,
+    onHistoryChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -840,6 +846,7 @@ private fun SettingsScreen(
         ToggleRow("Keep past chats", cfg.keepChatHistory) {
             cfg = cfg.copy(keepChatHistory = it)
             ConfigStore.save(ctx, cfg)
+            onHistoryChanged(it)
             if (it) ChatHistoryStore.prune(ctx)
         }
         if (cfg.keepChatHistory) {

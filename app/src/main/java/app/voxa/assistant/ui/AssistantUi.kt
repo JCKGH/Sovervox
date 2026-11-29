@@ -141,7 +141,6 @@ fun AssistantOverlaySheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .navigationBarsPadding()
                 .imePadding()
                 .wrapContentHeight()
                 .heightIn(max = maxSheetHeight)
@@ -167,7 +166,9 @@ fun AssistantOverlaySheet(
                 onClose = onDismiss,
                 compact = true,
                 onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
             )
         }
     }

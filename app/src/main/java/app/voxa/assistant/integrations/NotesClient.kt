@@ -116,7 +116,11 @@ class NotesClient(
             .header("X-API-AUTH", sessionId)
             .build()
         http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Joplin Server PUT failed: HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                val bodyText = resp.body?.string().orEmpty()
+                val msg = runCatching { JSONObject(bodyText).optString("error") }.getOrNull().orEmpty()
+                error("Joplin Server PUT failed: HTTP ${resp.code}${if (msg.isNotBlank()) " ($msg)" else ""}")
+            }
         }
         val encTag = if (mkRecord != null) " (E2EE encrypted)" else ""
         "Saved note '${title.trim()}' to Joplin Server$encTag."
@@ -163,7 +167,10 @@ class NotesClient(
             .build()
         http.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) error("Joplin login failed: HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+                error("Joplin login failed: HTTP ${resp.code}${if (msg.isNotBlank()) " ($msg)" else ""}")
+            }
             val id = JSONObject(text).optString("id")
             require(id.isNotBlank()) { "Joplin session response missing id" }
             return id
@@ -174,7 +181,7 @@ class NotesClient(
         joplinListRootMdItems(baseUrl, sessionId, maxItems = 100)
 
     private fun joplinListRootMdItems(baseUrl: String, sessionId: String, maxItems: Int): List<String> {
-        val url = "${baseUrl.trim().trimEnd('/')}/api/items/root:/children?limit=$maxItems"
+        val url = "${baseUrl.trim().trimEnd('/')}/api/items/root:/:/children?limit=$maxItems"
         val req = Request.Builder()
             .url(url)
             .get()
@@ -183,7 +190,10 @@ class NotesClient(
             .build()
         http.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) error("Joplin list failed: HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+                error("Joplin list failed: HTTP ${resp.code}${if (msg.isNotBlank()) " ($msg)" else ""}")
+            }
             val arr = JSONObject(text).optJSONArray("items") ?: JSONArray()
             return buildList {
                 for (i in 0 until arr.length()) {

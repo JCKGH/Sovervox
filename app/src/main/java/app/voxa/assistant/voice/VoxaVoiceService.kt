@@ -96,6 +96,11 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
             @Suppress("DEPRECATION")
             w.setDecorFitsSystemWindows(false)
             @Suppress("DEPRECATION")
+            w.navigationBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            w.statusBarColor = android.graphics.Color.TRANSPARENT
+            w.isNavigationBarContrastEnforced = false
+            @Suppress("DEPRECATION")
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             w.decorView.setViewTreeLifecycleOwner(this)
             w.decorView.setViewTreeSavedStateRegistryOwner(this)
@@ -112,6 +117,17 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
                     )
                 }
             }
+        }
+    }
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val decor = window?.window?.decorView ?: return
+        outInsets.contentInsets.top = 0
+        outInsets.contentInsets.bottom = 0
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+        if (decor.height > 0) {
+            outInsets.touchableRegion.set(0, 0, decor.width, decor.height)
         }
     }
 

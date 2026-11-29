@@ -190,24 +190,114 @@ object MediaLauncher {
         "Opened $label and started playback."
     }
 
-    /** Installed apps that advertise music/podcast search or a media browsing service. */
+    /**
+     * Installed apps that are genuine music / podcast / audio players.
+     *
+     * Android apps of all kinds (browsers, messengers, shopping, news, AI chats) now register
+     * Media3 `MediaSessionService` for inline audio/video playback, which floods a naive query.
+     * Instead, we include apps that:
+     *  - explicitly declare `android.media.action.MEDIA_PLAY_FROM_SEARCH` (real voice-searchable players), OR
+     *  - have `ApplicationInfo.category == CATEGORY_AUDIO` AND a media browsing/session service, OR
+     *  - are in our curated list of well-known open-source/privacy-friendly & mainstream music/podcast apps.
+     */
     fun installedMediaApps(ctx: Context): List<MediaApp> {
         val pm = ctx.packageManager
-        val found = linkedSetOf<String>()
-        val probes = listOf(Intent(ACTION_PLAY_FROM_SEARCH)) + MEDIA_SERVICE_ACTIONS.map { Intent(it) }
-        for (probe in probes) {
-            runCatching { pm.queryIntentActivities(probe, PackageManager.MATCH_ALL) }
+        val searchCandidates = linkedSetOf<String>()
+        runCatching { pm.queryIntentActivities(Intent(ACTION_PLAY_FROM_SEARCH), PackageManager.MATCH_ALL) }
+            .getOrDefault(emptyList())
+            .forEach { searchCandidates += it.activityInfo.packageName }
+
+        val serviceCandidates = linkedSetOf<String>()
+        for (action in MEDIA_SERVICE_ACTIONS) {
+            runCatching { pm.queryIntentServices(Intent(action), PackageManager.MATCH_ALL) }
                 .getOrDefault(emptyList())
-                .forEach { found += it.activityInfo.packageName }
-            runCatching { pm.queryIntentServices(probe, PackageManager.MATCH_ALL) }
-                .getOrDefault(emptyList())
-                .forEach { found += it.serviceInfo.packageName }
+                .forEach { serviceCandidates += it.serviceInfo.packageName }
         }
-        return found
-            .filter { it != ctx.packageName }
+
+        val allCandidates = searchCandidates + serviceCandidates + KNOWN_MEDIA_PACKAGES
+        val filtered = linkedSetOf<String>()
+        for (pkg in allCandidates) {
+            if (pkg == ctx.packageName) continue
+            if (pkg in NON_MEDIA_DENYLIST) continue
+            val info = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: continue
+            val isKnown = pkg in KNOWN_MEDIA_PACKAGES
+            val isAudioCategory = info.category == android.content.pm.ApplicationInfo.CATEGORY_AUDIO
+            val supportsPlayFromSearch = pkg in searchCandidates && info.category != android.content.pm.ApplicationInfo.CATEGORY_NEWS &&
+                info.category != android.content.pm.ApplicationInfo.CATEGORY_SOCIAL
+            if (isKnown || (isAudioCategory && pkg in serviceCandidates) || supportsPlayFromSearch) {
+                filtered += pkg
+            }
+        }
+        return filtered
             .map { MediaApp(it, appLabel(ctx, it)) }
             .sortedBy { it.label.lowercase() }
     }
+
+    private val KNOWN_MEDIA_PACKAGES = setOf(
+        DEFAULT_MUSIC_PACKAGE,
+        DEFAULT_PODCAST_PACKAGE,
+        "com.spotify.music",
+        "com.google.android.apps.youtube.music",
+        "com.aspiro.tidal",
+        "com.qobuz.music",
+        "com.amazon.mp3",
+        "deezer.android.app",
+        "com.soundcloud.android",
+        "com.bandcamp.android",
+        "com.pandora.android",
+        "org.jellyfin.mobile",
+        "com.jtech.finamp",
+        "com.unicornsonlsd.finamp",
+        "app.symfonik.music.player",
+        "org.videolan.vlc",
+        "com.maxmpz.audioplayer",
+        "in.krosbits.musicolet",
+        "org.akanework.gramophone",
+        "com.retro.musicplayer",
+        "code.name.monkey.retromusic",
+        "com.foobar2000.foobar2000",
+        "au.com.shiftyjelly.pocketcasts",
+        "com.bambuna.podcastaddict",
+        "com.podbean.app.podcast",
+        "com.google.android.apps.podcasts",
+        "com.overdrive.mobile.android.libby",
+        "com.audible.application",
+        "com.plexapp.android",
+        "tv.plex.labs.plexamp",
+        "com.outertune.app",
+        "com.zionhuang.music",
+        "app.kreate.android",
+    )
+
+    private val NON_MEDIA_DENYLIST = setOf(
+        "com.android.bluetooth",
+        "org.mozilla.firefox",
+        "org.mozilla.fenix",
+        "com.android.chrome",
+        "app.vanadium.browser",
+        "com.brave.browser",
+        "org.telegram.messenger",
+        "org.thoughtcrime.securesms",
+        "com.whatsapp",
+        "com.Slack",
+        "com.discord",
+        "com.twitter.android",
+        "com.nytimes.android",
+        "com.washingtonpost.android",
+        "com.substack.app",
+        "com.linkedin.android.learning",
+        "com.amazon.mShop.android.shopping",
+        "net.cozic.joplin",
+        "com.nextcloud.client",
+        "com.nextcloud.talk2",
+        "io.homeassistant.companion.android",
+        "io.homeassistant.companion.android.minimal",
+        "com.anthropic.claude",
+        "ai.x.grok",
+        "com.openai.chatgpt",
+        "com.shazam.android",
+        "com.nintendo.znba",
+    )
 
     // ---------------------------------------------------------------- internals
 

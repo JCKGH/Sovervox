@@ -254,6 +254,26 @@ object ToolDefinitions {
         )
         put(
             fn(
+                "play_music",
+                "Play music in the user's configured music app (Apple Music by default). Pass a search query for a song, artist, album, playlist, or genre, plus the type when known. Omit the query to just start playing/resume.",
+                mapOf(
+                    "query" to prop("string", "Song, artist, album, playlist, or genre to play"),
+                    "artist" to prop("string", "Optional artist name"),
+                    "album" to prop("string", "Optional album name"),
+                    "title" to prop("string", "Optional exact song title"),
+                    "type" to prop("string", "What the query refers to", listOf("any", "song", "artist", "album", "playlist", "genre")),
+                ),
+            ),
+        )
+        put(
+            fn(
+                "play_podcast",
+                "Play a podcast in the user's configured podcast app (AntennaPod by default) by show or episode name. Omit the query to resume the current/latest episode in the queue.",
+                mapOf("query" to prop("string", "Podcast show or episode name; omit to resume playback")),
+            ),
+        )
+        put(
+            fn(
                 "set_dnd",
                 "Turn Android Do Not Disturb on or off.",
                 mapOf("enabled" to prop("boolean", "True to enable Do Not Disturb, false to turn it off")),

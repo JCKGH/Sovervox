@@ -1,0 +1,312 @@
+package app.voxa.assistant.system
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.provider.MediaStore
+import android.view.KeyEvent
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/**
+ * Music & podcast playback.
+ *
+ * Two independent paths, best-effort in this order:
+ * 1. Media3 `MediaController` against the target package's `MediaLibraryService` / `MediaSessionService` /
+ *    `MediaBrowserService`. This is the only path that can search inside an app without bringing it to the
+ *    foreground: a `MediaItem.RequestMetadata.searchQuery` is delivered to `MediaLibrarySessionCallback.onSetMediaItems`,
+ *    which AntennaPod uses to search shows/episodes and play the best match immediately. An empty search query
+ *    resumes whatever the app had queued (AntennaPod's `playbackResumption`).
+ * 2. `MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH` targeted at the configured package, with the standard
+ *    `SearchManager.QUERY` + `MediaStore.EXTRA_MEDIA_*` extras (what Apple Music handles).
+ * 3. Launch the app's launcher intent and dispatch `KEYCODE_MEDIA_PLAY` (last resort, mainly for "just play something").
+ *
+ * Every path is wrapped, so a missing app or an unresponsive service degrades to the next step instead of failing.
+ * No host names, device names, or secrets live here — only generic package defaults.
+ */
+object MediaLauncher {
+    const val DEFAULT_MUSIC_PACKAGE = "com.apple.android.music"
+    const val DEFAULT_PODCAST_PACKAGE = "de.danoeh.antennapod"
+
+    private const val ACTION_PLAY_FROM_SEARCH = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+
+    private const val FOCUS_ANY = "vnd.android.cursor.item/*"
+    private const val FOCUS_AUDIO = "vnd.android.cursor.item/audio"
+    private const val FOCUS_ARTIST = "vnd.android.cursor.item/artist"
+    private const val FOCUS_ALBUM = "vnd.android.cursor.item/album"
+    private const val FOCUS_PLAYLIST = "vnd.android.cursor.item/playlist"
+    private const val FOCUS_GENRE = "vnd.android.cursor.item/genre"
+    private const val FOCUS_PODCAST = "vnd.android.cursor.item/podcast"
+
+    /** Media3 / MediaBrowser service actions, in the order we prefer to bind them. */
+    private val MEDIA_SERVICE_ACTIONS = listOf(
+        "androidx.media3.session.MediaLibraryService",
+        "androidx.media3.session.MediaSessionService",
+        "android.media.browse.MediaBrowserService",
+    )
+
+    private const val CONTROLLER_TIMEOUT_MS = 3_000L
+
+    /** Metadata of an installed app that can play music or podcasts (used to populate Settings). */
+    data class MediaApp(val packageName: String, val label: String)
+
+    /**
+     * Maps the tool's `type` argument to an `EXTRA_MEDIA_FOCUS` mime type.
+     * Unknown/blank types fall back to "any audio item", which every player understands.
+     */
+    internal fun focusMimeType(type: String?): String = when (type?.trim()?.lowercase()) {
+        "song", "track", "audio" -> FOCUS_AUDIO
+        "artist" -> FOCUS_ARTIST
+        "album" -> FOCUS_ALBUM
+        "playlist", "station" -> FOCUS_PLAYLIST
+        "genre" -> FOCUS_GENRE
+        "podcast", "episode", "show" -> FOCUS_PODCAST
+        else -> FOCUS_ANY
+    }
+
+    /**
+     * Builds the `MEDIA_PLAY_FROM_SEARCH` intent. Kept free of side effects so it is trivially unit-testable.
+     * Blank extras are omitted rather than sent empty, which some players treat as "match an empty string".
+     */
+    internal fun buildPlayFromSearchIntent(
+        packageName: String?,
+        query: String?,
+        artist: String? = null,
+        album: String? = null,
+        title: String? = null,
+        focusType: String? = null,
+    ): Intent = Intent(ACTION_PLAY_FROM_SEARCH).apply {
+        putExtra(android.app.SearchManager.QUERY, query.orEmpty().trim())
+        putExtra(MediaStore.EXTRA_MEDIA_FOCUS, focusMimeType(focusType))
+        artist?.trim()?.takeIf { it.isNotEmpty() }?.let { putExtra(MediaStore.EXTRA_MEDIA_ARTIST, it) }
+        album?.trim()?.takeIf { it.isNotEmpty() }?.let { putExtra(MediaStore.EXTRA_MEDIA_ALBUM, it) }
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let { putExtra(MediaStore.EXTRA_MEDIA_TITLE, it) }
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { setPackage(it) }
+    }
+
+    /**
+     * Plays music in the configured music app (Apple Music by default).
+     * A query is preferred; an empty query means "just play something", which resumes the app instead of searching.
+     */
+    suspend fun playMusic(
+        ctx: Context,
+        query: String?,
+        artist: String?,
+        album: String?,
+        title: String?,
+        focusType: String?,
+        musicPackage: String,
+        launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+    ): Result<String> = runCatching {
+        val pkg = musicPackage.trim().ifEmpty { DEFAULT_MUSIC_PACKAGE }
+        val label = appLabel(ctx, pkg)
+        require(isInstalled(ctx, pkg)) { "$label is not installed." }
+        val cleanQuery = query?.trim().orEmpty()
+        val target = describeTarget(cleanQuery, artist, album, title)
+
+        if (cleanQuery.isNotEmpty()) {
+            if (launchPlayFromSearch(ctx, pkg, cleanQuery, artist, album, title, focusType, launch)) {
+                return@runCatching "Playing $target on $label."
+            }
+        } else {
+            // "Play music": resume inside the app first so we don't yank it to the foreground.
+            if (resumeViaController(ctx, pkg)) return@runCatching "Resuming $label."
+            if (launchPlayFromSearch(ctx, pkg, "", null, null, null, focusType, launch)) {
+                return@runCatching "Opened $label and started playback."
+            }
+        }
+        launchAndPressPlay(ctx, pkg, launch) ?: error("Could not start playback in $label.")
+        "Opened $label and started playback."
+    }
+
+    /**
+     * Plays a podcast episode (or resumes the queue when [query] is blank) in the configured podcast app.
+     * Search happens inside the app via Media3, so the podcast app does not need to come to the foreground.
+     */
+    suspend fun playPodcast(
+        ctx: Context,
+        query: String?,
+        podcastPackage: String,
+        launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+    ): Result<String> = runCatching {
+        val pkg = podcastPackage.trim().ifEmpty { DEFAULT_PODCAST_PACKAGE }
+        val label = appLabel(ctx, pkg)
+        require(isInstalled(ctx, pkg)) { "$label is not installed." }
+        val cleanQuery = query?.trim().orEmpty()
+
+        if (playViaController(ctx, pkg, cleanQuery)) {
+            return@runCatching if (cleanQuery.isEmpty()) {
+                "Resuming $label."
+            } else {
+                "Playing \"$cleanQuery\" on $label."
+            }
+        }
+        if (launchPlayFromSearch(ctx, pkg, cleanQuery, null, null, null, "podcast", launch)) {
+            return@runCatching if (cleanQuery.isEmpty()) {
+                "Opened $label and resumed playback."
+            } else {
+                "Searching \"$cleanQuery\" in $label."
+            }
+        }
+        launchAndPressPlay(ctx, pkg, launch) ?: error("Could not start playback in $label.")
+        "Opened $label and started playback."
+    }
+
+    /** Installed apps that advertise music/podcast search or a media browsing service. */
+    fun installedMediaApps(ctx: Context): List<MediaApp> {
+        val pm = ctx.packageManager
+        val found = linkedSetOf<String>()
+        val probes = listOf(Intent(ACTION_PLAY_FROM_SEARCH)) + MEDIA_SERVICE_ACTIONS.map { Intent(it) }
+        for (probe in probes) {
+            runCatching { pm.queryIntentActivities(probe, PackageManager.MATCH_ALL) }
+                .getOrDefault(emptyList())
+                .forEach { found += it.activityInfo.packageName }
+            runCatching { pm.queryIntentServices(probe, PackageManager.MATCH_ALL) }
+                .getOrDefault(emptyList())
+                .forEach { found += it.serviceInfo.packageName }
+        }
+        return found
+            .filter { it != ctx.packageName }
+            .map { MediaApp(it, appLabel(ctx, it)) }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    // ---------------------------------------------------------------- internals
+
+    private fun describeTarget(query: String, artist: String?, album: String?, title: String?): String {
+        val best = query.ifEmpty { title?.trim().orEmpty() }.ifEmpty { artist?.trim().orEmpty() }.ifEmpty { album?.trim().orEmpty() }
+        val name = best.ifEmpty { "music" }
+        val byArtist = artist?.trim()?.takeIf { it.isNotEmpty() && !name.contains(it, ignoreCase = true) }
+        return when {
+            byArtist != null && title.isNullOrBlank() -> "$name by $byArtist"
+            album?.isNotBlank() == true && album.trim() != name -> "$name from ${album.trim()}"
+            else -> "\"$name\""
+        }
+    }
+
+    /** Sends the search intent only when the target package actually resolves it. */
+    private fun launchPlayFromSearch(
+        ctx: Context,
+        pkg: String,
+        query: String,
+        artist: String?,
+        album: String?,
+        title: String?,
+        focusType: String?,
+        launch: (Intent) -> Unit,
+    ): Boolean {
+        val intent = buildPlayFromSearchIntent(pkg, query, artist, album, title, focusType)
+        val resolvable = runCatching { intent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
+        if (!resolvable) return false
+        return runCatching {
+            launch(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Binds a `MediaController` and asks it to play [query] (or to resume when blank).
+     * Returns false when the app exposes no Media3/MediaBrowser service, times out, or rejects the request.
+     */
+    private suspend fun playViaController(ctx: Context, pkg: String, query: String): Boolean {
+        val service = findMediaService(ctx, pkg) ?: return false
+        val controller = connectController(ctx, service) ?: return false
+        return try {
+            withContext(Dispatchers.Main.immediate) {
+                if (query.isEmpty()) {
+                    controller.prepare()
+                    controller.play()
+                } else {
+                    val item = MediaItem.Builder()
+                        .setRequestMetadata(
+                            MediaItem.RequestMetadata.Builder().setSearchQuery(query).build(),
+                        )
+                        .build()
+                    controller.setMediaItem(item)
+                    controller.prepare()
+                    controller.play()
+                }
+            }
+            // Give the remote Media3/MediaBrowser service a brief window to execute async search
+            // and start playback before releasing our MediaController binding.
+            kotlinx.coroutines.delay(900)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            withContext(Dispatchers.Main.immediate) { runCatching { controller.release() } }
+        }
+    }
+
+    /** Controller-only resume used by the music path when no query was given. */
+    private suspend fun resumeViaController(ctx: Context, pkg: String): Boolean = playViaController(ctx, pkg, "")
+
+    private suspend fun connectController(ctx: Context, service: ComponentName): MediaController? {
+        val token = SessionToken(ctx, service)
+        val future: ListenableFuture<MediaController> = withContext(Dispatchers.Main.immediate) {
+            MediaController.Builder(ctx, token).buildAsync()
+        }
+        return try {
+            withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    future.addListener(
+                        {
+                            val controller = runCatching { future.get() }.getOrNull()
+                            if (cont.isActive) cont.resume(controller)
+                        },
+                        ContextCompat.getMainExecutor(ctx),
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun findMediaService(ctx: Context, pkg: String): ComponentName? {
+        val pm = ctx.packageManager
+        for (action in MEDIA_SERVICE_ACTIONS) {
+            val resolved = runCatching {
+                pm.queryIntentServices(Intent(action).setPackage(pkg), PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList()).firstOrNull() ?: continue
+            val info = resolved.serviceInfo
+            if (!info.exported) continue
+            return ComponentName(info.packageName, info.name)
+        }
+        return null
+    }
+
+    /** Launches the app and sends a play media key; returns null when there is nothing to launch. */
+    private fun launchAndPressPlay(ctx: Context, pkg: String, launch: (Intent) -> Unit): Unit? {
+        val launchIntent = runCatching { ctx.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull() ?: return null
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { launch(launchIntent) }.getOrNull() ?: return null
+        runCatching {
+            val am = ctx.getSystemService(AudioManager::class.java) ?: return@runCatching
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+        }
+        return Unit
+    }
+
+    private fun appLabel(ctx: Context, pkg: String): String = runCatching {
+        val pm = ctx.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+
+    private fun isInstalled(ctx: Context, pkg: String): Boolean = runCatching {
+        ctx.packageManager.getApplicationInfo(pkg, 0)
+        true
+    }.getOrDefault(false)
+}

@@ -67,6 +67,7 @@ import app.voxa.assistant.integrations.NotesClient
 import app.voxa.assistant.llm.ModelCatalog
 import app.voxa.assistant.llm.OpenAiClient
 import app.voxa.assistant.system.CalendarHelper
+import app.voxa.assistant.system.MediaLauncher
 import app.voxa.assistant.system.MessageBuffer
 import app.voxa.assistant.voice.LocalModelManager
 import app.voxa.assistant.voice.LocalSherpaSpeech
@@ -943,6 +944,51 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             value = cfg.preferredClockPackage,
             onValueChange = { cfg = cfg.copy(preferredClockPackage = it) },
             label = { Text("Clock Package (Google Clock = com.google.android.deskclock)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        val mediaApps = remember(statusText) { MediaLauncher.installedMediaApps(ctx) }
+        if (mediaApps.isNotEmpty()) {
+            val mediaLabels = mediaApps.map { "${it.label} (${it.packageName})" }
+            val musicValue = mediaApps.firstOrNull { it.packageName == cfg.preferredMusicPackage }
+                ?.let { "${it.label} (${it.packageName})" } ?: cfg.preferredMusicPackage
+            DropdownSelector(
+                label = "Music App",
+                selectedValue = musicValue,
+                options = mediaLabels,
+                onSelect = { chosen ->
+                    mediaApps.firstOrNull { "${it.label} (${it.packageName})" == chosen }?.let {
+                        cfg = cfg.copy(preferredMusicPackage = it.packageName)
+                        ConfigStore.save(ctx, cfg)
+                    }
+                },
+            )
+            val podcastValue = mediaApps.firstOrNull { it.packageName == cfg.preferredPodcastPackage }
+                ?.let { "${it.label} (${it.packageName})" } ?: cfg.preferredPodcastPackage
+            DropdownSelector(
+                label = "Podcast App",
+                selectedValue = podcastValue,
+                options = mediaLabels,
+                onSelect = { chosen ->
+                    mediaApps.firstOrNull { "${it.label} (${it.packageName})" == chosen }?.let {
+                        cfg = cfg.copy(preferredPodcastPackage = it.packageName)
+                        ConfigStore.save(ctx, cfg)
+                    }
+                },
+            )
+        }
+        OutlinedTextField(
+            value = cfg.preferredMusicPackage,
+            onValueChange = { cfg = cfg.copy(preferredMusicPackage = it) },
+            label = { Text("Music App Package (Apple Music = com.apple.android.music)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = cfg.preferredPodcastPackage,
+            onValueChange = { cfg = cfg.copy(preferredPodcastPackage = it) },
+            label = { Text("Podcast App Package (AntennaPod = de.danoeh.antennapod)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

@@ -33,6 +33,17 @@ object SecurityPolicy {
         "take_photo",
     )
 
+    /**
+     * Playback tools that stay usable on the lock screen, exactly like Siri: starting music/podcasts reveals no
+     * personal data and is the most common "phone in pocket" request. Deliberately absent from [LOCK_BLOCKED_TOOLS]
+     * (note that `open_app` *is* blocked, so media must not be routed through it).
+     */
+    val LOCK_ALLOWED_TOOLS: Set<String> = setOf(
+        "play_music",
+        "play_podcast",
+        "media_control",
+    )
+
     /** Optional lock-screen write tools (user-configurable in Settings; blocked by default for privacy). */
     val LOCK_WRITE_TOOLS: Set<String> = setOf(
         "add_calendar_event",

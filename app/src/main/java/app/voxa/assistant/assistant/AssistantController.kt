@@ -23,6 +23,7 @@ import app.voxa.assistant.security.SecurityPolicy
 import app.voxa.assistant.system.CalendarHelper
 import app.voxa.assistant.system.ContactsHelper
 import app.voxa.assistant.system.DeviceActions
+import app.voxa.assistant.system.MediaLauncher
 import app.voxa.assistant.system.MessageBuffer
 import app.voxa.assistant.ui.TrampolineActivity
 import app.voxa.assistant.voice.SpeakerVerifier
@@ -1012,6 +1013,42 @@ class AssistantController(private val appContext: Context) {
                 )
             }
 
+            "play_music" -> {
+                val res = MediaLauncher.playMusic(
+                    ctx = appContext,
+                    query = args.optString("query").takeIf { it.isNotBlank() },
+                    artist = args.optString("artist").takeIf { it.isNotBlank() },
+                    album = args.optString("album").takeIf { it.isNotBlank() },
+                    title = args.optString("title").takeIf { it.isNotBlank() },
+                    focusType = args.optString("type").takeIf { it.isNotBlank() },
+                    musicPackage = cfg.preferredMusicPackage,
+                    launch = ::launchExternal,
+                )
+                res.fold(
+                    onSuccess = {
+                        appendItem(ChatRole.TOOL_NOTE, it, locked = locked)
+                        it
+                    },
+                    onFailure = { "Error playing music: ${it.message}" },
+                )
+            }
+
+            "play_podcast" -> {
+                val res = MediaLauncher.playPodcast(
+                    ctx = appContext,
+                    query = args.optString("query").takeIf { it.isNotBlank() },
+                    podcastPackage = cfg.preferredPodcastPackage,
+                    launch = ::launchExternal,
+                )
+                res.fold(
+                    onSuccess = {
+                        appendItem(ChatRole.TOOL_NOTE, it, locked = locked)
+                        it
+                    },
+                    onFailure = { "Error playing podcast: ${it.message}" },
+                )
+            }
+
             "set_dnd" -> DeviceActions.setDoNotDisturb(appContext, args.optBoolean("enabled", true), launch = ::launchExternal).fold(
                 onSuccess = {
                     appendItem(ChatRole.TOOL_NOTE, it, locked = locked)
@@ -1333,6 +1370,7 @@ class AssistantController(private val appContext: Context) {
             - Use get_weather for weather forecasts without needing web search.
             - Use set_alarm / dismiss_alarm / set_timer for Google Clock alarms and timers.
             - Use set_dnd / set_volume / open_settings_panel / set_flashlight / media_control for device controls.
+            - Use play_music for any music request (Apple Music by default): pass the song/artist/album/playlist/genre as `query` with `type`, or no query for plain "play music". Use play_podcast for podcasts (AntennaPod by default), passing the show or episode name, or no query to resume the current episode. Both work while the phone is locked, so never route them through open_app.
             - Use take_photo if the user asks you to look at something with their camera and no photo is attached yet.
             - Use navigate_to to geocode and open HERE WeGo Maps.
             ${if (hasNc) "- Use list_reminders / add_reminder / complete_reminder for Nextcloud reminders (Tasks.org)." else ""}

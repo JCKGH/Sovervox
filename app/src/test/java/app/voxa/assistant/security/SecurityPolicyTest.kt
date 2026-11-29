@@ -23,6 +23,16 @@ class SecurityPolicyTest {
     }
 
     @Test
+    fun allowsMediaPlaybackWhileLockedLikeSiri() {
+        assertFalse(SecurityPolicy.isBlockedWhileLocked("play_music"))
+        assertFalse(SecurityPolicy.isBlockedWhileLocked("play_podcast"))
+        assertFalse(SecurityPolicy.isBlockedWhileLocked("media_control"))
+        assertTrue(SecurityPolicy.LOCK_ALLOWED_TOOLS.containsAll(listOf("play_music", "play_podcast")))
+        // open_app stays blocked, so media must not be routed through it
+        assertTrue(SecurityPolicy.isBlockedWhileLocked("open_app"))
+    }
+
+    @Test
     fun requiresConfirmationWhenTaintedOrHighRiskHa() {
         assertTrue(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haDomain = "lock", haService = "unlock"))
         assertFalse(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haDomain = "light", haService = "turn_on"))

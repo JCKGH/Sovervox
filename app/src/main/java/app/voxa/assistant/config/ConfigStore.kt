@@ -142,6 +142,8 @@ data class VoxaConfig(
     val directSmsAfterConfirm: Boolean = true,
     val preferredClockPackage: String = "com.google.android.deskclock",
     val preferredMapsPackage: String = "com.here.app.maps",
+    val preferredMusicPackage: String = "com.apple.android.music",
+    val preferredPodcastPackage: String = "de.danoeh.antennapod",
     val preferredCalendarId: Long? = null,
     val systemPromptExtra: String = "",
 )
@@ -202,6 +204,8 @@ object ConfigStore {
                 directSmsAfterConfirm = j.optBoolean("directSmsAfterConfirm", true),
                 preferredClockPackage = j.optString("preferredClockPackage", "com.google.android.deskclock"),
                 preferredMapsPackage = j.optString("preferredMapsPackage", "com.here.app.maps"),
+                preferredMusicPackage = j.optString("preferredMusicPackage", "com.apple.android.music"),
+                preferredPodcastPackage = j.optString("preferredPodcastPackage", "de.danoeh.antennapod"),
                 preferredCalendarId = if (j.has("preferredCalendarId") && !j.isNull("preferredCalendarId")) j.getLong("preferredCalendarId") else null,
                 systemPromptExtra = j.optString("systemPromptExtra", ""),
             )
@@ -251,6 +255,8 @@ object ConfigStore {
             put("directSmsAfterConfirm", cfg.directSmsAfterConfirm)
             put("preferredClockPackage", cfg.preferredClockPackage.trim())
             put("preferredMapsPackage", cfg.preferredMapsPackage.trim())
+            put("preferredMusicPackage", cfg.preferredMusicPackage.trim())
+            put("preferredPodcastPackage", cfg.preferredPodcastPackage.trim())
             if (cfg.preferredCalendarId != null) put("preferredCalendarId", cfg.preferredCalendarId) else put("preferredCalendarId", JSONObject.NULL)
             put("systemPromptExtra", cfg.systemPromptExtra)
         }

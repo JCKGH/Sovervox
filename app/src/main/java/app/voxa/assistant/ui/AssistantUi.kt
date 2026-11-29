@@ -263,8 +263,11 @@ fun AssistantOverlaySheet(
         }
         val imeBottomPx = WindowInsets.ime.getBottom(density)
         val navBottomPx = WindowInsets.navigationBars.getBottom(density)
-        val bottomInsetPx = (imeBottomPx + rootOffsetY).coerceAtLeast(navBottomPx)
+        // Outer padding only lifts the surface clear of the keyboard. With no keyboard the sheet
+        // runs to the very bottom edge; the nav bar inset is applied inside the pane instead.
+        val bottomInsetPx = (imeBottomPx + rootOffsetY).coerceAtLeast(0)
         val bottomInset = with(density) { bottomInsetPx.toDp() }
+        val innerNavInset = with(density) { (if (imeBottomPx > 0) 0 else navBottomPx).toDp() }
         val sheetShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
         val topBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
         Surface(
@@ -326,7 +329,9 @@ fun AssistantOverlaySheet(
                     compact = true,
                     onUserInteraction = { lastInteractionMs = System.currentTimeMillis() },
                     // Bottom insets (nav bar / keyboard) are applied once by the sheet's surface.
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = innerNavInset),
                 )
             }
         }

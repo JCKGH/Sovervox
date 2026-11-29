@@ -92,7 +92,8 @@ class TrampolineActivity : ComponentActivity() {
         finish()
     }
 
-    private val photoPickerLauncher = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    private val photoPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = if (result.resultCode == RESULT_OK) result.data?.data else null
         if (uri != null) {
             val bmp = decodeDownscaledUri(uri)
             if (bmp != null) {
@@ -209,9 +210,16 @@ class TrampolineActivity : ComponentActivity() {
 
     private fun handlePickPhoto() {
         runCatching {
-            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            // Use ACTION_GET_CONTENT with image/* so the user's preferred gallery / file manager / cloud provider
+            // appears cleanly in the Android chooser (instead of locking them into Android's local-only PhotoPicker).
+            val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            photoPickerLauncher.launch(Intent.createChooser(pickIntent, "Choose image"))
         }.onFailure { err ->
-            VoxaApp.instance.controller.notifyUiError("Could not open photo picker: ${err.message}")
+            VoxaApp.instance.controller.notifyUiError("Could not open image picker: ${err.message}")
             finish()
         }
     }

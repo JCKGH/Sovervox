@@ -483,53 +483,66 @@ fun AssistantChatPane(
 
         Spacer(Modifier.height(8.dp))
 
-        // Composer + Attach Photo (Camera / Gallery) + Voice Output Toggle + Mic/Send button
+        // Hide the overlay while taking/picking a photo so it never covers the camera shutter button!
+        val dismissOverlay: () -> Unit = {
+            if (compact) onClose?.invoke()
+        }
+        // Composer + Attach Photo (inline popup anchored right above button) + Voice Output Toggle + Mic/Send button
         var attachMenuOpen by remember { mutableStateOf(false) }
+        if (attachMenuOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        attachMenuOpen = false
+                        onUserInteraction()
+                        dismissOverlay()
+                        controller.requestCameraPhoto(fromOverlay = compact)
+                    },
+                    leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Take photo") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        attachMenuOpen = false
+                        onUserInteraction()
+                        dismissOverlay()
+                        controller.requestGalleryPhoto(fromOverlay = compact)
+                    },
+                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Choose image") },
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box {
-                IconButton(
-                    onClick = {
-                        onUserInteraction()
-                        attachMenuOpen = true
-                    },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AddPhotoAlternate,
-                        contentDescription = "Attach photo or take picture",
-                        tint = if (ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                DropdownMenu(
-                    expanded = attachMenuOpen,
-                    onDismissRequest = { attachMenuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Take photo") },
-                        leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
-                        onClick = {
-                            attachMenuOpen = false
-                            onUserInteraction()
-                            controller.requestCameraPhoto(fromOverlay = compact)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Choose existing image") },
-                        leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                        onClick = {
-                            attachMenuOpen = false
-                            onUserInteraction()
-                            controller.requestGalleryPhoto(fromOverlay = compact)
-                        },
-                    )
-                }
+            IconButton(
+                onClick = {
+                    onUserInteraction()
+                    attachMenuOpen = !attachMenuOpen
+                },
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (attachMenuOpen || ui.hasAttachedPhoto) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AddPhotoAlternate,
+                    contentDescription = "Attach photo or take picture",
+                    tint = if (attachMenuOpen || ui.hasAttachedPhoto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             OutlinedTextField(
                 value = draft,

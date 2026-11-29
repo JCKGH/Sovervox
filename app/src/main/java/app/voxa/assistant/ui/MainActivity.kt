@@ -89,9 +89,9 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         window.isNavigationBarContrastEnforced = false
-        window.isStatusBarContrastEnforced = false
         val controller = VoxaApp.instance.controller
         val startVoice = intent?.action == Intent.ACTION_VOICE_COMMAND
+        handleIncomingSharedImage(intent)
 
         setContent {
             var useDynamicColors by remember { mutableStateOf(ConfigStore.load(this).useDynamicColors) }
@@ -114,8 +114,31 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingSharedImage(intent)
         if (intent.action == Intent.ACTION_VOICE_COMMAND) {
             VoxaApp.instance.controller.startVoiceTurn()
+        }
+    }
+
+    /** Lets users Share any image directly from Immich / gallery / browser into Sovervox! */
+    private fun handleIncomingSharedImage(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        if (intent.type?.startsWith("image/") != true) return
+        val uri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) ?: return
+        runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+            var sample = 1
+            val longest = maxOf(opts.outWidth, opts.outHeight)
+            while (longest / sample > 1600) sample *= 2
+            opts.inSampleSize = sample
+            opts.inJustDecodeBounds = false
+            val bmp = contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, opts)
+            }
+            if (bmp != null) {
+                VoxaApp.instance.controller.attachCameraPhoto(bmp, label = "Shared image")
+            }
         }
     }
 }
@@ -974,24 +997,67 @@ private fun SettingsScreen(
         OutlinedTextField(
             value = cfg.searxngUrl,
             onValueChange = { cfg = cfg.copy(searxngUrl = it) },
-            label = { Text("Self-Hosted Search URL (SearXNG, optional)") },
+            label = { Text("SearXNG URL (optional self-hosted web search)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = cfg.preferredMapsPackage,
-            onValueChange = { cfg = cfg.copy(preferredMapsPackage = it) },
-            label = { Text("Preferred Maps App Package") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = cfg.preferredClockPackage,
-            onValueChange = { cfg = cfg.copy(preferredClockPackage = it) },
-            label = { Text("Preferred Clock App Package") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        val installedMapsApps = remember(statusText) {
+            val pm = ctx.packageManager
+            runCatching {
+                pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")), android.content.pm.PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList())
+                .map { it.activityInfo.packageName }
+                .distinct()
+                .filter { it !in setOf("com.ubercab", "me.lyft.android", "us.zoom.videomeetings", ctx.packageName) }
+                .map { pkg ->
+                    val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                    pkg to "$label ($pkg)"
+                }
+                .sortedBy { it.second.lowercase() }
+        }
+        if (installedMapsApps.isNotEmpty()) {
+            val mapsOptions = listOf("System default") + installedMapsApps.map { it.second }
+            val currentMaps = installedMapsApps.firstOrNull { it.first == cfg.preferredMapsPackage }?.second
+                ?: cfg.preferredMapsPackage.ifBlank { "System default" }
+            DropdownSelector(
+                label = "Maps App",
+                selectedValue = currentMaps,
+                options = mapsOptions,
+                onSelect = { chosen ->
+                    val pkg = installedMapsApps.firstOrNull { it.second == chosen }?.first.orEmpty()
+                    cfg = cfg.copy(preferredMapsPackage = pkg)
+                    ConfigStore.save(ctx, cfg)
+                },
+            )
+        }
+        val installedClockApps = remember(statusText) {
+            val pm = ctx.packageManager
+            runCatching {
+                pm.queryIntentActivities(Intent(android.provider.AlarmClock.ACTION_SET_ALARM), android.content.pm.PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList())
+                .map { it.activityInfo.packageName }
+                .distinct()
+                .map { pkg ->
+                    val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                    pkg to "$label ($pkg)"
+                }
+                .sortedBy { it.second.lowercase() }
+        }
+        if (installedClockApps.isNotEmpty()) {
+            val clockOptions = listOf("System default") + installedClockApps.map { it.second }
+            val currentClock = installedClockApps.firstOrNull { it.first == cfg.preferredClockPackage }?.second
+                ?: cfg.preferredClockPackage.ifBlank { "System default" }
+            DropdownSelector(
+                label = "Clock App (Alarms & Timers)",
+                selectedValue = currentClock,
+                options = clockOptions,
+                onSelect = { chosen ->
+                    val pkg = installedClockApps.firstOrNull { it.second == chosen }?.first.orEmpty()
+                    cfg = cfg.copy(preferredClockPackage = pkg)
+                    ConfigStore.save(ctx, cfg)
+                },
+            )
+        }
 
         val mediaApps = remember(statusText) { MediaLauncher.installedMediaApps(ctx) }
         if (mediaApps.isNotEmpty()) {

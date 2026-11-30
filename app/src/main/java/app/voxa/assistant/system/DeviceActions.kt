@@ -108,8 +108,12 @@ object DeviceActions {
 
     private fun copyToClipboard(ctx: Context, text: String) {
         runCatching {
-            ctx.getSystemService(android.content.ClipboardManager::class.java)
-                ?.setPrimaryClip(android.content.ClipData.newPlainText("Sovervox message", text))
+            val clip = android.content.ClipData.newPlainText("Sovervox message", text).apply {
+                description.extras = android.os.PersistableBundle().apply {
+                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            ctx.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(clip)
         }
     }
 
@@ -319,7 +323,7 @@ object DeviceActions {
         val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: error("NotificationManager unavailable.")
         if (!nm.isNotificationPolicyAccessGranted) {
             launch(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return@runCatching "Opened Do Not Disturb access settings — grant access to Voxa, then try again."
+            return@runCatching "Opened Do Not Disturb access settings — grant access to Sovervox, then try again."
         }
         nm.setInterruptionFilter(
             if (enabled) android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY

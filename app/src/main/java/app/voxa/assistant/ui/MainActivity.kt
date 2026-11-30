@@ -142,7 +142,9 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_DISMISS_KEYGUARD)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        android.util.Log.d("VoxaLock", "dismiss-keyguard requested")
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaLock", "dismiss-keyguard requested")
+        }
         // Post until the window is attached; calling it in onCreate can be a no-op.
         window.decorView.post {
             runCatching {
@@ -155,12 +157,15 @@ class MainActivity : ComponentActivity() {
     private fun maybeShowTimerFired(intent: Intent?) {
         if (intent?.getBooleanExtra(app.voxa.assistant.system.TimerScheduler.EXTRA_TIMER_FIRED, false) != true) return
         intent.removeExtra(app.voxa.assistant.system.TimerScheduler.EXTRA_TIMER_FIRED)
-        android.util.Log.d("VoxaTimer", "timer fired intent received — showing dialog, finishing=${isFinishing}")
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaTimer", "timer fired intent received — showing dialog, finishing=${isFinishing}")
+        }
         runCatching {
             android.app.AlertDialog.Builder(this)
                 .setTitle("Timer done")
                 .setMessage("Your timer has finished.")
-                .setPositiveButton("Stop", null)
+                .setPositiveButton("Stop") { _, _ -> app.voxa.assistant.system.TimerRingService.stop(this) }
+                .setOnCancelListener { app.voxa.assistant.system.TimerRingService.stop(this) }
                 .show()
         }.onFailure { android.util.Log.w("VoxaTimer", "dialog failed: $it") }
     }
@@ -213,11 +218,18 @@ private fun MainShell(
     onDynamicColorsChanged: (Boolean) -> Unit,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ui by controller.state.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     var startedVoice by remember { mutableStateOf(false) }
     var historyEnabled by remember { mutableStateOf(ConfigStore.load(ctx).keepChatHistory) }
+    // Never expose past unlocked chat history or settings while shown over the lock screen!
+    val showUnlockedTabs = !ui.isDeviceLocked
     val settingsTab = if (historyEnabled) 2 else 1
-    LaunchedEffect(tab) {
+    LaunchedEffect(tab, showUnlockedTabs) {
+        if (!showUnlockedTabs) {
+            tab = 0
+            return@LaunchedEffect
+        }
         val enabled = ConfigStore.load(ctx).keepChatHistory
         if (enabled != historyEnabled) {
             historyEnabled = enabled
@@ -233,34 +245,36 @@ private fun MainShell(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-            ) {
-                NavigationBarItem(
-                    selected = tab == 0,
-                    onClick = { tab = 0 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
-                    label = { Text("Assistant") },
-                )
-                if (historyEnabled) {
+            if (showUnlockedTabs) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                ) {
                     NavigationBarItem(
-                        selected = tab == 1,
-                        onClick = { tab = 1 },
-                        icon = { Icon(Icons.Default.History, contentDescription = null) },
-                        label = { Text("History") },
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
+                        label = { Text("Assistant") },
+                    )
+                    if (historyEnabled) {
+                        NavigationBarItem(
+                            selected = tab == 1,
+                            onClick = { tab = 1 },
+                            icon = { Icon(Icons.Default.History, contentDescription = null) },
+                            label = { Text("History") },
+                        )
+                    }
+                    NavigationBarItem(
+                        selected = tab == settingsTab,
+                        onClick = { tab = settingsTab },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Settings") },
                     )
                 }
-                NavigationBarItem(
-                    selected = tab == settingsTab,
-                    onClick = { tab = settingsTab },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Settings") },
-                )
             }
         },
     ) { inner ->
-        when (tab) {
+        when (if (showUnlockedTabs) tab else 0) {
             0 -> AssistantChatPane(
                 controller = controller,
                 modifier = Modifier
@@ -521,18 +535,52 @@ private fun SettingsScreen(
     val wakeDetail by WakeWordService.statusDetail.collectAsState()
     val wakeError by WakeWordService.lastError.collectAsState()
 
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     val hasLlmKey = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_LLM_KEY) }
     val hasHaToken = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_HA_TOKEN) }
     val hasNcPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_NEXTCLOUD_PASS) }
     val hasJoplinPass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_JOPLIN_PASS) }
     val hasJoplinE2eePass = remember(statusText) { SecretStore.has(ctx, ConfigStore.SECRET_JOPLIN_E2EE_PASS) }
-    val isDefaultAssistantBound = VoxaVoiceInteractionService.instance != null
+    val isDefaultAssistantBound = remember(resumeTick, statusText) {
+        VoxaVoiceInteractionService.instance != null || runCatching {
+            Settings.Secure.getString(ctx.contentResolver, "assistant").orEmpty().contains(ctx.packageName)
+        }.getOrDefault(false)
+    }
+    val assistTextOn = remember(resumeTick, statusText) {
+        runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_structure_enabled", 0) == 1 }.getOrDefault(false)
+    }
+    val assistShotOn = remember(resumeTick, statusText) {
+        runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_screenshot_enabled", 0) == 1 }.getOrDefault(false)
+    }
 
     val permsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         val granted = results.count { it.value }
-        statusText = "Granted $granted of ${results.size} requested permissions."
+        resumeTick++
+        // If Default Digital Assistant or screen-reading switches are still off, guide the user right to them!
+        val textOnNow = runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_structure_enabled", 0) == 1 }.getOrDefault(false)
+        val shotOnNow = runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_screenshot_enabled", 0) == 1 }.getOrDefault(false)
+        val boundNow = VoxaVoiceInteractionService.instance != null || runCatching {
+            Settings.Secure.getString(ctx.contentResolver, "assistant").orEmpty().contains(ctx.packageName)
+        }.getOrDefault(false)
+        if (!boundNow || !textOnNow || !shotOnNow) {
+            statusText = "Granted $granted/${results.size} phone permissions — now enable Sovervox + screen reading in Default Digital Assistant settings."
+            runCatching { ctx.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
+        } else {
+            statusText = "Granted $granted of ${results.size} requested permissions."
+        }
     }
 
     fun persist() {
@@ -672,7 +720,7 @@ private fun SettingsScreen(
                 onClick = { ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                 modifier = Modifier.weight(1f),
             ) {
-                val enabled = MessageBuffer.isEnabled(ctx)
+                val enabled = remember(resumeTick, statusText) { MessageBuffer.isEnabled(ctx) }
                 Text(if (enabled) "Msg Reader: On" else "Enable Msg Reader")
             }
             OutlinedButton(
@@ -685,34 +733,20 @@ private fun SettingsScreen(
                 Text("Battery / App Info")
             }
         }
-        var assistTick by remember { mutableIntStateOf(0) }
-        val assistTextOn = remember(assistTick) {
-            runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_structure_enabled", 0) == 1 }.getOrDefault(false)
-        }
-        val assistShotOn = remember(assistTick) {
-            runCatching { Settings.Secure.getInt(ctx.contentResolver, "assist_screenshot_enabled", 0) == 1 }.getOrDefault(false)
-        }
-        Row(
+        Text(
+            when {
+                assistTextOn && assistShotOn -> "Screen reading: text + screenshot ON"
+                !assistTextOn && !assistShotOn -> "Screen reading: OFF (enable in Default Digital Assistant settings)"
+                !assistTextOn -> "Screen reading: text OFF (enable 'Use text from screen')"
+                else -> "Screen reading: screenshot OFF (enable 'Use screenshot')"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (assistTextOn && assistShotOn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                when {
-                    assistTextOn && assistShotOn -> "Screen reading: text + screenshot ON"
-                    !assistTextOn && !assistShotOn -> "Screen reading: OFF (turn on both below)"
-                    !assistTextOn -> "Screen reading: text OFF"
-                    else -> "Screen reading: screenshot OFF"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (assistTextOn && assistShotOn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(onClick = { assistTick++ }) { Text("Re-check") }
-        }
+        )
         if (!assistTextOn || !assistShotOn) {
             InlineTestBanner(
-                text = "Tap 'Set Default Asst' above and turn on 'Use text from screen' and 'Use screenshot' for Sovervox. Until then it cannot see the screen at all.",
+                text = "Tap 'Set Default Asst' above and turn on 'Use text from screen' and 'Use screenshot' for Sovervox so it can see your screen when unlocked.",
                 ok = null,
             )
         }
@@ -1399,7 +1433,7 @@ private fun SettingsScreen(
             val currentClock = installedClockApps.firstOrNull { it.first == cfg.preferredClockPackage }?.second
                 ?: cfg.preferredClockPackage.ifBlank { "System default" }
             DropdownSelector(
-                label = "Clock App (Alarms & Timers)",
+                label = "Clock App (Alarms)",
                 selectedValue = currentClock,
                 options = clockOptions,
                 onSelect = { chosen ->

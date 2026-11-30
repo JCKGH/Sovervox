@@ -43,7 +43,7 @@ class WebAndGeoClient(
         val req = Request.Builder()
             .url(url)
             .get()
-            .header("User-Agent", "VoxaAssistant/0.1 (GrapheneOS; private personal assistant)")
+            .header("User-Agent", "Sovervox/0.9 (GrapheneOS; private personal assistant)")
             .header("Accept", "application/json")
             .build()
         http.newCall(req).execute().use { resp ->

@@ -33,8 +33,11 @@ class TrampolineActivity : ComponentActivity() {
         const val ACTION_UNLOCK_AND_RESUME = "app.voxa.assistant.action.UNLOCK_AND_RESUME"
         const val ACTION_CAPTURE_PHOTO = "app.voxa.assistant.action.CAPTURE_PHOTO"
         const val ACTION_PICK_PHOTO = "app.voxa.assistant.action.PICK_PHOTO"
+        const val ACTION_SHOW_SESSION_WITH_CAPTURE = "app.voxa.assistant.action.SHOW_SESSION_WITH_CAPTURE"
         const val EXTRA_FROM_OVERLAY = "extra_from_overlay"
         const val EXTRA_RETURN_PACKAGE = "extra_return_package"
+        const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
+        const val EXTRA_PRESERVE_PHOTO = "extra_preserve_photo"
         private const val STATE_PHOTO_PATH = "state_photo_path"
         private const val STATE_FROM_OVERLAY = "state_from_overlay"
         private const val STATE_RETURN_PACKAGE = "state_return_package"
@@ -46,6 +49,25 @@ class TrampolineActivity : ComponentActivity() {
                 action = ACTION_UNLOCK_AND_RESUME
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+
+        /**
+         * Android 17+ strips `SHOW_WITH_ASSIST` and `SHOW_WITH_SCREENSHOT` (`VIS self trigger not allowed`)
+         * when a background service (such as [app.voxa.assistant.voice.WakeWordService]) calls `showSession`
+         * directly unless this app's UID is in the foreground. Launching this zero-animation translucent
+         * trampoline activity puts Sovervox's UID in the foreground just long enough for `onResume()` to
+         * finish itself and trigger `showSession` cleanly over the underlying app!
+         */
+        fun showSessionWithCaptureIntent(
+            ctx: Context,
+            autoListen: Boolean = true,
+            preservePhoto: Boolean = false,
+        ): Intent = Intent(ctx, TrampolineActivity::class.java).apply {
+            action = ACTION_SHOW_SESSION_WITH_CAPTURE
+            putExtra(EXTRA_FROM_OVERLAY, true)
+            putExtra(EXTRA_AUTO_LISTEN, autoListen)
+            putExtra(EXTRA_PRESERVE_PHOTO, preservePhoto)
+            addFlags(launchFlags(fromOverlay = true) or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
 
         fun cameraIntent(ctx: Context, fromOverlay: Boolean, returnPackage: String? = null): Intent =
             Intent(ctx, TrampolineActivity::class.java).apply {
@@ -212,8 +234,14 @@ class TrampolineActivity : ComponentActivity() {
         outState.putString(STATE_RETURN_PACKAGE, returnPackage)
     }
 
+    private var captureTriggered = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.action == ACTION_SHOW_SESSION_WITH_CAPTURE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        }
         tempPhotoPath = savedInstanceState?.getString(STATE_PHOTO_PATH)
         launchedFromOverlay = savedInstanceState?.getBoolean(STATE_FROM_OVERLAY)
             ?: intent?.getBooleanExtra(EXTRA_FROM_OVERLAY, false)
@@ -228,7 +256,30 @@ class TrampolineActivity : ComponentActivity() {
             ACTION_UNLOCK_AND_RESUME -> handleUnlock()
             ACTION_CAPTURE_PHOTO -> handleCamera()
             ACTION_PICK_PHOTO -> handlePickPhoto()
+            ACTION_SHOW_SESSION_WITH_CAPTURE -> Unit // Handled in onResume once UID is foreground!
             else -> finishTrampoline()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (intent?.action == ACTION_SHOW_SESSION_WITH_CAPTURE) {
+            if (!captureTriggered) {
+                captureTriggered = true
+                val autoListen = intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, true) ?: true
+                val preservePhoto = intent?.getBooleanExtra(EXTRA_PRESERVE_PHOTO, false) ?: false
+                // Finish our invisible trampoline first so the real underlying app is the top
+                // resumed activity captured by AssistStructure + Screenshot, while our UID still
+                // holds foreground credit in VoiceInteractionManagerService!
+                finishAndRemoveTask()
+                app.voxa.assistant.voice.VoxaVoiceInteractionService.instance?.showOverlayDirect(
+                    fromKeyguard = false,
+                    autoListen = autoListen,
+                    preservePhoto = preservePhoto,
+                )
+            } else {
+                finishAndRemoveTask()
+            }
         }
     }
 

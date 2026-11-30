@@ -2,6 +2,8 @@ package app.voxa.assistant.integrations
 
 import android.content.Context
 import android.content.Intent
+import app.voxa.assistant.config.ConfigStore
+import app.voxa.assistant.config.SecretStore
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -87,7 +89,7 @@ class NotesClient(
         val mkRecord = infoJson?.let { JoplinE2ee.parseActiveMasterKey(it) }
         val decryptedMasterKey = if (mkRecord != null) {
             require(!masterPassword.isNullOrBlank()) {
-                "Your Joplin server uses End-to-End Encryption. Add your Joplin E2EE Master Password in Settings (Notes) so Voxa can encrypt notes before uploading."
+                "Your Joplin server uses End-to-End Encryption. Add your Joplin E2EE Master Password in Settings (Notes) so Sovervox can encrypt notes before uploading."
             }
             JoplinE2ee.decryptMasterKey(mkRecord, masterPassword)
         } else {
@@ -303,7 +305,7 @@ class NotesClient(
         append("is_todo: 0\n")
         append("todo_due: 0\n")
         append("todo_completed: 0\n")
-        append("source: voxa-assistant\n")
+        append("source: sovervox\n")
         append("source_application: app.voxa.assistant\n")
         append("application_data: \n")
         append("order: 0\n")
@@ -427,13 +429,34 @@ class NotesClient(
         "Saved note '${title.trim()}' to Nextcloud Notes."
     }
 
-    // ---- Local On-Device Private Notes ----
+    // ---- Local On-Device Private Notes (Android Keystore AES-256-GCM encrypted) ----
 
-    private fun localFile(ctx: Context): File = File(ctx.filesDir, "voxa_local_notes.json")
+    private fun legacyLocalFile(ctx: Context): File = File(ctx.filesDir, "voxa_local_notes.json")
+
+    private fun loadLocalNotesJson(ctx: Context): JSONArray {
+        val encrypted = SecretStore.read(ctx, ConfigStore.SECRET_LOCAL_NOTES)
+        if (!encrypted.isNullOrBlank()) {
+            return runCatching { JSONArray(encrypted) }.getOrDefault(JSONArray())
+        }
+        // Seamless one-time migration from legacy plaintext file -> Android Keystore AES-256-GCM
+        val legacy = legacyLocalFile(ctx)
+        if (legacy.isFile) {
+            val raw = runCatching { legacy.readText() }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val parsed = runCatching { JSONArray(raw) }.getOrNull()
+                if (parsed != null) {
+                    SecretStore.save(ctx, ConfigStore.SECRET_LOCAL_NOTES, parsed.toString())
+                    runCatching { legacy.delete() }
+                    return parsed
+                }
+            }
+            runCatching { legacy.delete() }
+        }
+        return JSONArray()
+    }
 
     fun addLocalNote(ctx: Context, title: String, body: String): Result<String> = runCatching {
-        val f = localFile(ctx)
-        val arr = if (f.isFile) runCatching { JSONArray(f.readText()) }.getOrDefault(JSONArray()) else JSONArray()
+        val arr = loadLocalNotesJson(ctx)
         arr.put(
             JSONObject()
                 .put("id", UUID.randomUUID().toString().take(8))
@@ -441,14 +464,14 @@ class NotesClient(
                 .put("body", body.trim())
                 .put("updated_at", System.currentTimeMillis()),
         )
-        f.writeText(arr.toString())
+        SecretStore.save(ctx, ConfigStore.SECRET_LOCAL_NOTES, arr.toString())
+        runCatching { legacyLocalFile(ctx).delete() }
         "Saved local note '${title.trim()}'."
     }
 
     fun searchLocalNotes(ctx: Context, query: String?, limit: Int = 10): List<NoteItem> {
-        val f = localFile(ctx)
-        if (!f.isFile) return emptyList()
-        val arr = runCatching { JSONArray(f.readText()) }.getOrDefault(JSONArray())
+        val arr = loadLocalNotesJson(ctx)
+        if (arr.length() == 0) return emptyList()
         val q = query?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val out = mutableListOf<NoteItem>()
         for (i in arr.length() - 1 downTo 0) {

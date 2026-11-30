@@ -78,7 +78,10 @@ object ChatHistoryStore {
 
     private fun dir(ctx: Context) = File(ctx.filesDir, DIR).apply { if (!isDirectory) mkdirs() }
 
-    private fun file(ctx: Context, id: String) = File(dir(ctx), "$id.json")
+    private fun file(ctx: Context, id: String): File {
+        val safeId = id.replace(Regex("[^a-zA-Z0-9_-]"), "").ifEmpty { "invalid" }
+        return File(dir(ctx), "$safeId.json")
+    }
 
     private fun read(ctx: Context, id: String): Conversation? = readFile(file(ctx, id))
 

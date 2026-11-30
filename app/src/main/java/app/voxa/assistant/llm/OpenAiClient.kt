@@ -38,7 +38,7 @@ data class ModelCatalog(
 
 /**
  * OpenAI-compatible Chat Completions client.
- * Works directly with Venice AI, OmniRoute, Ollama/vLLM/MLX on the tailnet, or any OpenAI-compatible server.
+ * Works directly with Venice AI, LiteLLM, Ollama, vLLM, llama.cpp, MLX, or any OpenAI-compatible server.
  */
 class OpenAiClient(
     private val http: OkHttpClient = defaultHttpClient(),
@@ -261,7 +261,7 @@ class OpenAiClient(
                         if (caps?.optBoolean("supportsFunctionCalling", false) == true) {
                             toolChat += id
                         }
-                        if (caps?.optBoolean("supportsVision", false) == true || low.contains("vision") || low.contains("vl") || low.contains("mistral-31") || low.contains("gemini") || low.contains("gpt-4o")) {
+                        if (caps?.optBoolean("supportsVision", false) == true || low.contains("vision") || low.contains("vl") || low.contains("mistral-31") || low.contains("gemini") || low.contains("gpt-4o") || low.contains("claude-sonnet") || low.contains("claude-opus") || low.contains("grok-4")) {
                             vision += id
                         }
                     }

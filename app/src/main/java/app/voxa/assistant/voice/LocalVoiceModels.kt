@@ -216,7 +216,7 @@ object LocalModelManager {
             val reqBuilder = Request.Builder()
                 .url(spec.url)
                 .get()
-                .header("User-Agent", "VoxaAssistant/0.2")
+                .header("User-Agent", "Sovervox/0.9")
             if (existing > 0L) {
                 reqBuilder.header("Range", "bytes=$existing-")
             }

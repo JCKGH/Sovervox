@@ -112,4 +112,29 @@ END:VCALENDAR</cal:calendar-data>
             server.shutdown()
         }
     }
+
+    @Test
+    fun calDavHrefResolverAllowsSameOriginAndRejectsCrossOriginExfiltration() {
+        val ok = NextcloudCalDavClient.resolveSameOriginHref(
+            "https://cloud.example.com",
+            "/remote.php/dav/calendars/alice/tasks/item1.ics",
+        )
+        assertEquals("https://cloud.example.com/remote.php/dav/calendars/alice/tasks/item1.ics", ok)
+
+        val sameFull = NextcloudCalDavClient.resolveSameOriginHref(
+            "https://cloud.example.com:443/",
+            "https://cloud.example.com/remote.php/dav/calendars/alice/tasks/",
+        )
+        assertEquals("https://cloud.example.com/remote.php/dav/calendars/alice/tasks/", sameFull)
+
+        val evilHost = runCatching {
+            NextcloudCalDavClient.resolveSameOriginHref("https://cloud.example.com", "https://attacker.example.org/steal")
+        }
+        assertTrue(evilHost.isFailure)
+
+        val downgradeScheme = runCatching {
+            NextcloudCalDavClient.resolveSameOriginHref("https://cloud.example.com", "http://cloud.example.com/remote.php/dav/")
+        }
+        assertTrue(downgradeScheme.isFailure)
+    }
 }

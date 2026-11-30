@@ -27,5 +27,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'voxa-assistant'
+rootProject.name = 'sovervox'
 include ':app'

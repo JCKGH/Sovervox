@@ -14,7 +14,7 @@ import javax.crypto.spec.SecretKeySpec
  * Pure Kotlin/JVM implementation of Joplin's modern E2EE protocol (JED01, EncryptionMethod.KeyV1=8,
  * StringKeyV1=11, and StringV1=10 — AES-256-GCM + PBKDF2WithHmacSHA512).
  *
- * Allows Voxa to BOTH decrypt existing encrypted Joplin notes AND encrypt new notes using your
+ * Allows Sovervox to BOTH decrypt existing encrypted Joplin notes AND encrypt new notes using your
  * existing Joplin master key before uploading to Joplin Server, so notes stay end-to-end encrypted
  * at rest on the server and sync seamlessly to Joplin Desktop/Mobile!
  *

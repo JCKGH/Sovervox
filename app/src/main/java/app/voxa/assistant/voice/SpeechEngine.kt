@@ -97,6 +97,7 @@ class SpeechEngine(
             mediaPlayer?.release()
         }
         mediaPlayer = null
+        runCatching { File(ctx.cacheDir, "voxa_tts.mp3").delete() }
         runCatching { androidTts?.stop() }
     }
 

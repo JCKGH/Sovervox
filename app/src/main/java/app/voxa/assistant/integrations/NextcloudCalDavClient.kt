@@ -50,7 +50,7 @@ class NextcloudCalDavClient(
             val lines = mutableListOf(
                 "BEGIN:VCALENDAR",
                 "VERSION:2.0",
-                "PRODID:-//Voxa Assistant//CalDAV VTODO//EN",
+                "PRODID:-//Sovervox//CalDAV VTODO//EN",
                 "BEGIN:VTODO",
                 "UID:$uid",
                 "DTSTAMP:$stamp",
@@ -187,13 +187,23 @@ class NextcloudCalDavClient(
             }
             return null
         }
+
+        internal fun resolveSameOriginHref(baseUrl: String, href: String): String {
+            val base = URI(baseUrl.trim().trimEnd('/') + "/")
+            val resolved = base.resolve(href.trim())
+            val sameOrigin = resolved.scheme.equals(base.scheme, ignoreCase = true) &&
+                resolved.host != null &&
+                resolved.host.equals(base.host, ignoreCase = true) &&
+                effectivePort(resolved) == effectivePort(base)
+            require(sameOrigin) { "Refusing cross-origin CalDAV href '${href.take(80)}' (does not match ${base.host})" }
+            return resolved.toString()
+        }
+
+        private fun effectivePort(uri: URI): Int =
+            if (uri.port != -1) uri.port else if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
     }
 
-    private fun resolveHref(baseUrl: String, href: String): String {
-        if (href.startsWith("http://") || href.startsWith("https://")) return href
-        val base = URI(baseUrl.trim().trimEnd('/') + "/")
-        return base.resolve(href).toString()
-    }
+    private fun resolveHref(baseUrl: String, href: String): String = resolveSameOriginHref(baseUrl, href)
 
     fun listTaskLists(baseUrl: String, username: String, password: String): Result<List<NextcloudTaskList>> = runCatching {
         val cleanBase = baseUrl.trim().trimEnd('/')

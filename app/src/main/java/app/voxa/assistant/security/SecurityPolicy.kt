@@ -1,7 +1,7 @@
 package app.voxa.assistant.security
 
 /**
- * Centralized security & privacy policy engine for Voxa.
+ * Centralized security & privacy policy engine for Sovervox.
  *
  * Enforces:
  * 1. Lock-screen gating (no personal data read/delete/call/SMS/notes/messages or high-risk smart-home actions while locked).
@@ -26,7 +26,6 @@ object SecurityPolicy {
         "draft_email",
         "list_recent_messages",
         "reply_to_message",
-        "list_notes",
         "search_notes",
         "add_note",
         "open_app",
@@ -77,6 +76,7 @@ object SecurityPolicy {
         "complete_reminder",
         "add_note",
         "draft_email",
+        "dismiss_alarm",
         "set_dnd",
         "set_volume",
         "open_app",

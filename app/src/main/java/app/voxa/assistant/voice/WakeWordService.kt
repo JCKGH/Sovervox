@@ -193,7 +193,9 @@ class WakeWordService : Service() {
             // screen wakes/sleeps is never cut in half.
             override fun onReceive(context: Context?, intent: Intent?) {
                 val action = intent?.action ?: return
-                android.util.Log.d("VoxaWake", "Screen state changed ($action) — keeping AudioRecord & KWS stream uninterrupted")
+                if (app.voxa.assistant.BuildConfig.DEBUG) {
+                    android.util.Log.d("VoxaWake", "Screen state changed ($action) — keeping AudioRecord & KWS stream uninterrupted")
+                }
             }
         }
         val filter = android.content.IntentFilter().apply {
@@ -245,7 +247,9 @@ class WakeWordService : Service() {
             stopSelf()
             return
         }
-        android.util.Log.i("VoxaWake", "Wake loop starting: phrase='$phrase' variants=${variants.size} lines=${keywordLines.replace("\n", " | ")}")
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.i("VoxaWake", "Wake loop starting: phrase='$phrase' variants=${variants.size} lines=${keywordLines.replace("\n", " | ")}")
+        }
 
         var vad: Vad? = null
         var kws: KeywordSpotter? = null
@@ -515,7 +519,9 @@ class WakeWordService : Service() {
                         val nowDiag = System.currentTimeMillis()
                         if (speech && nowDiag - lastDiagMs > 1_200L) {
                             lastDiagMs = nowDiag
-                            android.util.Log.d("VoxaWake", "VAD speech rms=${rms.toInt()} peak=${peakRms.toInt()} stream=${stream != null} silenced=$silenced")
+                            if (app.voxa.assistant.BuildConfig.DEBUG) {
+                                android.util.Log.d("VoxaWake", "VAD speech rms=${rms.toInt()} peak=${peakRms.toInt()} stream=${stream != null} silenced=$silenced")
+                            }
                             peakRms = 0f
                         }
 
@@ -542,10 +548,12 @@ class WakeWordService : Service() {
                             }
                             val nowLoopMs = System.currentTimeMillis()
                             if (triggered) {
-                                android.util.Log.i(
-                                    "VoxaWake",
-                                    "KEYWORD TRIGGERED! phrase='$phrase' kw='$triggeredKw' interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
-                                )
+                                if (app.voxa.assistant.BuildConfig.DEBUG) {
+                                    android.util.Log.i(
+                                        "VoxaWake",
+                                        "KEYWORD TRIGGERED! phrase='$phrase' kw='$triggeredKw' interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
+                                    )
+                                }
                                 val wakeAudio = verifyBuffer.snapshot()
                                 preRoll.clear()
                                 verifyBuffer.clear()

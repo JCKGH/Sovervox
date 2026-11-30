@@ -401,6 +401,17 @@ fun AssistantChatPane(
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                controller.refreshScreenAccessState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     LaunchedEffect(ui.messages.size, ui.pendingConfirmation) {
         if (ui.messages.isNotEmpty()) {
             // The confirmation card is the last list item when present; keep it in view.
@@ -500,22 +511,13 @@ fun AssistantChatPane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onUserInteraction()
-                                controller.openScreenAccessSettings()
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Open settings") }
-                        OutlinedButton(
-                            onClick = {
-                                onUserInteraction()
-                                controller.refreshScreenAccessState()
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Re-check") }
-                    }
+                    Button(
+                        onClick = {
+                            onUserInteraction()
+                            controller.openScreenAccessSettings()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Open Default Assistant Settings") }
                 }
             }
         }

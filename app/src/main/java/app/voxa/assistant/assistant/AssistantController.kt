@@ -100,6 +100,7 @@ data class ScreenContextSnapshot(
     val screenText: String? = null,
     val screenshot: Bitmap? = null,
     val isCameraPhoto: Boolean = false,
+    val isSecureWindow: Boolean = false,
 ) {
     val hasAny: Boolean get() = !screenText.isNullOrBlank() || screenshot != null
 }
@@ -359,7 +360,9 @@ class AssistantController(private val appContext: Context) {
             off -> "Android is not sharing screenshots: turn on 'Use screenshot'."
             else -> null
         }
-        android.util.Log.i("VoxaScreen", "assist_structure_enabled=$textOn assist_screenshot_enabled=$shotOn")
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaScreen", "assist_structure_enabled=$textOn assist_screenshot_enabled=$shotOn")
+        }
         _state.update { it.copy(screenAccessOff = off, screenAccessDetail = detail) }
     }
 
@@ -416,18 +419,36 @@ class AssistantController(private val appContext: Context) {
     }
 
     private var screenSnapshot = ScreenContextSnapshot()
+    @Volatile
+    private var awaitingScreenCaptureSinceMs: Long = 0L
     private var activeJob: Job? = null
     private var pendingGate: CompletableDeferred<Boolean>? = null
 
-    fun setScreenText(text: String?, pkg: String?) {
+    fun markAwaitingScreenCapture() {
+        awaitingScreenCaptureSinceMs = System.currentTimeMillis()
+    }
+
+    fun setScreenText(text: String?, pkg: String?, secureWindow: Boolean = false) {
         if (isDeviceLocked()) return
         // Never overwrite an explicitly attached camera/gallery photo with background screen text!
         if (screenSnapshot.isCameraPhoto) return
         val clean = text?.trim()?.take(8_000)?.takeIf { it.isNotEmpty() }
         val resolvedPkg = pkg ?: screenSnapshot.packageName
-        val sensitive = SecurityPolicy.isSensitiveScreenPackage(resolvedPkg)
-        screenSnapshot = screenSnapshot.copy(screenText = clean, packageName = resolvedPkg, isCameraPhoto = false)
-        android.util.Log.d("VoxaScreen", "assist text: pkg=${resolvedPkg ?: "?"} chars=${clean?.length ?: 0} sensitive=$sensitive")
+        val sensitive = secureWindow || SecurityPolicy.isSensitiveScreenPackage(resolvedPkg)
+        val mergedSecure = secureWindow || screenSnapshot.isSecureWindow
+        // If FLAG_SECURE blocked assist, discard any blacked-out screenshot buffer too.
+        val keptShot = if (mergedSecure) null else screenSnapshot.screenshot
+        screenSnapshot = screenSnapshot.copy(
+            screenText = if (mergedSecure) null else (clean ?: screenSnapshot.screenText),
+            packageName = resolvedPkg,
+            screenshot = keptShot,
+            isCameraPhoto = false,
+            isSecureWindow = mergedSecure,
+        )
+        if (clean != null || mergedSecure) awaitingScreenCaptureSinceMs = 0L
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaScreen", "assist text: pkg=${resolvedPkg ?: "?"} chars=${clean?.length ?: 0} sensitive=$sensitive secure=$mergedSecure")
+        }
         _state.update {
             it.copy(
                 screenAvailable = screenSnapshot.hasAny,
@@ -442,12 +463,16 @@ class AssistantController(private val appContext: Context) {
     }
 
     fun setScreenshot(bmp: Bitmap?) {
+        awaitingScreenCaptureSinceMs = 0L
         if (isDeviceLocked()) return
         // Never overwrite an explicitly attached camera/gallery photo with an assist screenshot!
         if (screenSnapshot.isCameraPhoto) return
+        if (screenSnapshot.isSecureWindow) return
         val sensitive = SecurityPolicy.isSensitiveScreenPackage(screenSnapshot.packageName)
         screenSnapshot = screenSnapshot.copy(screenshot = bmp, isCameraPhoto = false)
-        android.util.Log.d("VoxaScreen", "assist screenshot: ${bmp?.width ?: 0}x${bmp?.height ?: 0} pkg=${screenSnapshot.packageName ?: "?"}")
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaScreen", "assist screenshot: ${bmp?.width ?: 0}x${bmp?.height ?: 0} pkg=${screenSnapshot.packageName ?: "?"}")
+        }
         _state.update {
             it.copy(
                 screenAvailable = screenSnapshot.hasAny,
@@ -460,6 +485,7 @@ class AssistantController(private val appContext: Context) {
 
     fun clearScreenContext(keepAttachedPhoto: Boolean = false) {
         if (keepAttachedPhoto && screenSnapshot.isCameraPhoto) return
+        awaitingScreenCaptureSinceMs = 0L
         screenSnapshot = ScreenContextSnapshot()
         _state.update {
             it.copy(
@@ -655,7 +681,29 @@ class AssistantController(private val appContext: Context) {
             return
         }
 
+        // Android delivers AssistStructure + Screenshot ~150-350 ms after onShow(). If the user
+        // typed or spoke quickly while the capture was still arriving, wait up to ~550 ms before
+        // deciding whether screen context is available.
+        if (!lockedNow && !screenSnapshot.hasAny && awaitingScreenCaptureSinceMs > 0L) {
+            val startedWait = System.currentTimeMillis()
+            while (!screenSnapshot.hasAny && awaitingScreenCaptureSinceMs > 0L &&
+                System.currentTimeMillis() - awaitingScreenCaptureSinceMs < 850L &&
+                System.currentTimeMillis() - startedWait < 550L
+            ) {
+                kotlinx.coroutines.delay(45)
+            }
+            awaitingScreenCaptureSinceMs = 0L
+        }
+
         if (!lockedNow && !screenSnapshot.hasAny && asksAboutScreen(userText)) {
+            if (screenSnapshot.isSecureWindow) {
+                val msg = "The current app marks its window secure (FLAG_SECURE), so Android blocks screen reading and screenshots on this screen."
+                appendItem(ChatRole.USER, userText, locked = lockedNow)
+                appendItem(ChatRole.ASSISTANT, msg, locked = lockedNow)
+                _state.update { it.copy(busy = false, statusLine = null) }
+                speakIfAllowed(cfg, apiKey, msg, followUpEligible = false)
+                return
+            }
             val textEnabled = runCatching {
                 android.provider.Settings.Secure.getInt(appContext.contentResolver, "assist_structure_enabled", 0) == 1
             }.getOrDefault(false)
@@ -664,6 +712,15 @@ class AssistantController(private val appContext: Context) {
             }.getOrDefault(false)
             if (!textEnabled && !shotEnabled) {
                 val msg = "Android's screen-reading permissions are turned off. Open Settings → Default Digital Assistant and turn on 'Use text from screen' and 'Use screenshot', then try again."
+                appendItem(ChatRole.USER, userText, locked = lockedNow)
+                appendItem(ChatRole.ASSISTANT, msg, locked = lockedNow)
+                _state.update { it.copy(busy = false, statusLine = null) }
+                speakIfAllowed(cfg, apiKey, msg, followUpEligible = false)
+                return
+            }
+            // Opened inside the standalone Sovervox app rather than as an overlay over another app
+            if (!VoxaVoiceInteractionService.sessionVisible) {
+                val msg = "You're inside the full Sovervox app right now, so there isn't another app behind me to read. Swipe from the bottom corner (or say your wake phrase) while viewing the app you want me to read, or tap the + button to share/snap an image."
                 appendItem(ChatRole.USER, userText, locked = lockedNow)
                 appendItem(ChatRole.ASSISTANT, msg, locked = lockedNow)
                 _state.update { it.copy(busy = false, statusLine = null) }
@@ -713,9 +770,10 @@ class AssistantController(private val appContext: Context) {
         }
 
         val userMsg = buildUserMessageJson(userText, snapshotForTurn)
+        val userMsgIndex = apiHistory.size
         apiHistory += userMsg
 
-        val modelToUse = if (snapshotForTurn?.screenshot != null && cfg.visionModel.isNotBlank()) {
+        var modelToUse = if (snapshotForTurn?.screenshot != null && cfg.visionModel.isNotBlank()) {
             cfg.visionModel
         } else {
             cfg.llmModel
@@ -741,14 +799,26 @@ class AssistantController(private val appContext: Context) {
             steps++
             val messagesForCall = buildList {
                 add(JSONObject().put("role", "system").put("content", buildSystemPrompt(cfg, hasHa, hasNc, lockedNow)))
-                addAll(apiHistory.takeLast(24))
+                // Keep historical turns compact and text-safe: strip base64 image_url parts from
+                // older turns so a text-only chat model on follow-up questions never 400s on a prior screenshot!
+                val recent = apiHistory.takeLast(24)
+                val currentTurnMsg = apiHistory.getOrNull(userMsgIndex)
+                for (m in recent) {
+                    if (m === currentTurnMsg) {
+                        add(m)
+                    } else {
+                        add(stripImagePartsFromMessage(m))
+                    }
+                }
             }
 
-            val result = withContext(Dispatchers.IO) {
-                android.util.Log.d(
-                    "VoxaChat",
-                    "turn step=$steps model=$modelToUse screen=$wantsScreen shot=${snapshotForTurn?.screenshot != null} photo=${sentPhoto != null}",
-                )
+            var result = withContext(Dispatchers.IO) {
+                if (app.voxa.assistant.BuildConfig.DEBUG) {
+                    android.util.Log.d(
+                        "VoxaChat",
+                        "turn step=$steps model=$modelToUse screen=$wantsScreen shot=${snapshotForTurn?.screenshot != null} photo=${sentPhoto != null}",
+                    )
+                }
                 llm.chat(
                     baseUrl = cfg.llmBaseUrl,
                     apiKey = apiKey,
@@ -758,6 +828,54 @@ class AssistantController(private val appContext: Context) {
                     disableThinking = cfg.disableThinking,
                     enableVeniceWebSearch = cfg.enableVeniceWebSearch && !hasSearx,
                 )
+            }
+
+            // Self-heal if the configured visionModel is actually a text-only model (e.g. DeepSeek V4.1 Flash
+            // returning HTTP 400 on `image_url`): auto-pick a real multimodal vision model from the provider's
+            // /models catalog, save it to Settings, and retry the exact turn transparently!
+            if (result is LlmTurnResult.Error &&
+                snapshotForTurn?.screenshot != null &&
+                steps == 1 &&
+                isVisionUnsupportedError(result.message)
+            ) {
+                val fallbackVision = withContext(Dispatchers.IO) {
+                    llm.fetchModelCatalog(cfg.llmBaseUrl, apiKey).getOrNull()?.visionModels
+                        ?.firstOrNull { !it.equals(modelToUse, ignoreCase = true) }
+                }
+                if (!fallbackVision.isNullOrBlank()) {
+                    ConfigStore.save(appContext, cfg.copy(visionModel = fallbackVision))
+                    modelToUse = fallbackVision
+                    result = withContext(Dispatchers.IO) {
+                        llm.chat(
+                            baseUrl = cfg.llmBaseUrl,
+                            apiKey = apiKey,
+                            model = modelToUse,
+                            messages = messagesForCall,
+                            tools = tools,
+                            disableThinking = cfg.disableThinking,
+                            enableVeniceWebSearch = cfg.enableVeniceWebSearch && !hasSearx,
+                        )
+                    }
+                } else if (!snapshotForTurn.screenText.isNullOrBlank()) {
+                    // Text-only local/self-hosted server with zero vision models: fall back to AssistStructure screen text!
+                    val textOnlyMsg = buildUserMessageJson(userText, snapshotForTurn.copy(screenshot = null))
+                    apiHistory[userMsgIndex] = textOnlyMsg
+                    val retryMessages = buildList {
+                        add(JSONObject().put("role", "system").put("content", buildSystemPrompt(cfg, hasHa, hasNc, lockedNow)))
+                        addAll(apiHistory.takeLast(24).map { stripImagePartsFromMessage(it) })
+                    }
+                    result = withContext(Dispatchers.IO) {
+                        llm.chat(
+                            baseUrl = cfg.llmBaseUrl,
+                            apiKey = apiKey,
+                            model = modelToUse,
+                            messages = retryMessages,
+                            tools = tools,
+                            disableThinking = cfg.disableThinking,
+                            enableVeniceWebSearch = cfg.enableVeniceWebSearch && !hasSearx,
+                        )
+                    }
+                }
             }
 
             when (result) {
@@ -1602,7 +1720,9 @@ class AssistantController(private val appContext: Context) {
         val bucket = if (locked) lockedUiMessages else unlockedUiMessages
         bucket += item
         _state.update { it.copy(messages = bucket.toList()) }
-        recordHistory(role, text)
+        if (!locked) {
+            recordHistory(role, text)
+        }
     }
 
     private var historyConversationId: String? = null
@@ -1719,5 +1839,26 @@ class AssistantController(private val appContext: Context) {
             "screenshot", "what's this", "whats this",
         )
         return triggers.any { it in low }
+    }
+
+    private fun isVisionUnsupportedError(msg: String): Boolean {
+        val low = msg.lowercase()
+        if (!low.contains("400") && !low.contains("422") && !low.contains("invalid") && !low.contains("unsupported")) return false
+        return listOf("image", "vision", "multimodal", "image_url", "content array", "content must be a string").any { it in low }
+    }
+
+    /** Replaces multimodal `content` arrays on older history turns with their text parts so text-only chat models never fail on follow-ups. */
+    private fun stripImagePartsFromMessage(msg: JSONObject): JSONObject {
+        val arr = msg.optJSONArray("content") ?: return msg
+        val texts = buildList {
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                if (p.optString("type") == "text") {
+                    val t = p.optString("text")
+                    if (t.isNotBlank()) add(t)
+                }
+            }
+        }
+        return JSONObject(msg.toString()).put("content", texts.joinToString("\n"))
     }
 }

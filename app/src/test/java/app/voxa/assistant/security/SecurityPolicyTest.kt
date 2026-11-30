@@ -38,7 +38,15 @@ class SecurityPolicyTest {
         assertFalse(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haDomain = "light", haService = "turn_on"))
         assertTrue(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = true, haDomain = "light", haService = "turn_on"))
         assertTrue(SecurityPolicy.needsConfirmationUnderTaint("delete_calendar_event", tainted = true))
+        assertTrue(SecurityPolicy.needsConfirmationUnderTaint("dismiss_alarm", tainted = true))
+        // Everyday playback, timers, flashlight, maps, and notes search stay friction-free under screen context
+        assertFalse(SecurityPolicy.needsConfirmationUnderTaint("set_timer", tainted = true))
+        assertFalse(SecurityPolicy.needsConfirmationUnderTaint("play_music", tainted = true))
+        assertFalse(SecurityPolicy.needsConfirmationUnderTaint("play_podcast", tainted = true))
+        assertFalse(SecurityPolicy.needsConfirmationUnderTaint("navigate_to", tainted = true))
         assertFalse(SecurityPolicy.needsConfirmationUnderTaint("get_weather", tainted = true))
+        assertFalse(SecurityPolicy.UNTRUSTED_SOURCE_TOOLS.contains("search_notes"))
+        assertFalse(SecurityPolicy.LOCK_BLOCKED_TOOLS.contains("list_notes"))
     }
 
     @Test

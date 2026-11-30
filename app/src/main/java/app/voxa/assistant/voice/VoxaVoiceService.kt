@@ -33,7 +33,7 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         instance = this
-        // Ensure wake-word service starts automatically whenever Android binds Voxa as Default Assistant
+        // Ensure wake-word service starts automatically whenever Android binds Sovervox as Default Assistant
         val cfg = app.voxa.assistant.config.ConfigStore.load(applicationContext)
         if (cfg.wakeWordEnabled && !WakeWordService.running.value) {
             WakeWordService.start(applicationContext)
@@ -46,10 +46,40 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
     }
 
     override fun onLaunchVoiceAssistFromKeyguard() {
-        showOverlay(fromKeyguard = true, autoListen = true)
+        showOverlayDirect(fromKeyguard = true, autoListen = true)
     }
 
+    /**
+     * Opens the assistant overlay and requests `AssistStructure` + `Screenshot` of the underlying screen.
+     *
+     * On Android 17+ (`SDK >= 37`), `VoiceInteractionManagerService` rejects `SHOW_WITH_ASSIST` /
+     * `SHOW_WITH_SCREENSHOT` on background self-triggers (`VIS self trigger not allowed`) unless the
+     * assistant's UID is briefly in the foreground. When unlocked on Android 17+ and no photo is
+     * already attached, we bounce through the zero-animation translucent [app.voxa.assistant.ui.TrampolineActivity]
+     * so Android delivers the underlying screen's text and screenshot reliably on wake-word triggers too!
+     */
     fun showOverlay(
+        fromKeyguard: Boolean = false,
+        autoListen: Boolean = true,
+        preservePhoto: Boolean = false,
+    ): Boolean {
+        if (!fromKeyguard && !preservePhoto && android.os.Build.VERSION.SDK_INT >= 37) {
+            val started = runCatching {
+                startActivity(
+                    app.voxa.assistant.ui.TrampolineActivity.showSessionWithCaptureIntent(
+                        applicationContext,
+                        autoListen = autoListen,
+                        preservePhoto = false,
+                    ),
+                )
+                true
+            }.getOrDefault(false)
+            if (started) return true
+        }
+        return showOverlayDirect(fromKeyguard = fromKeyguard, autoListen = autoListen, preservePhoto = preservePhoto)
+    }
+
+    fun showOverlayDirect(
         fromKeyguard: Boolean = false,
         autoListen: Boolean = true,
         preservePhoto: Boolean = false,
@@ -59,14 +89,20 @@ class VoxaVoiceInteractionService : VoiceInteractionService() {
             putBoolean("voxa_auto_listen", autoListen)
             putBoolean("voxa_preserve_photo", preservePhoto)
         }
-        showSession(
-            args,
-            VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT,
-        )
+        showSession(args, CAPTURE_SHOW_FLAGS)
         true
     }.getOrDefault(false)
 
     companion object {
+        /**
+         * `SHOW_WITH_ASSIST` (1) | `SHOW_WITH_SCREENSHOT` (2) | `SHOW_WITH_ASSIST_STRUCTURE_SCREEN_CONTENT` (256).
+         * Flag 256 is ignored on Android 14–16 and required on Android 17+ for full screen text nodes.
+         */
+        const val CAPTURE_SHOW_FLAGS: Int =
+            VoiceInteractionSession.SHOW_WITH_ASSIST or
+                VoiceInteractionSession.SHOW_WITH_SCREENSHOT or
+                VoiceInteractionSession.SHOW_WITH_ASSIST_STRUCTURE_SCREEN_CONTENT
+
         @Volatile
         var instance: VoxaVoiceInteractionService? = null
 
@@ -192,6 +228,7 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
         val preservePhoto = args?.getBoolean("voxa_preserve_photo", false) ?: false
         if (!preservePhoto) {
             controller.clearScreenContext()
+            controller.markAwaitingScreenCapture()
         }
         // Both assistant screen-reading switches default to OFF on GrapheneOS; surface that here so
         // the popup can explain and link to the settings instead of silently failing to see anything.
@@ -237,8 +274,13 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
 
     override fun onHandleAssist(state: AssistState) {
         val structure = state.assistStructure ?: return
+        var assistBlocked = false
         val pieces = ArrayList<String>()
         fun walk(node: AssistStructure.ViewNode, depth: Int) {
+            if (node.isAssistBlocked) {
+                assistBlocked = true
+                return
+            }
             if (depth > 60 || pieces.size > 1_500) return
             val t = node.text?.toString()?.trim()
             if (!t.isNullOrEmpty()) {
@@ -256,16 +298,22 @@ class VoxaSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwner, 
             }
         }
         val pkg = runCatching { structure.activityComponent?.packageName }.getOrNull()
-        android.util.Log.d("VoxaScreen", "onHandleAssist pkg=$pkg nodes=${pieces.size}")
-        if (pieces.isNotEmpty()) {
-            controller.setScreenText(pieces.distinct().joinToString("\n"), pkg)
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaScreen", "onHandleAssist pkg=$pkg nodes=${pieces.size} blocked=$assistBlocked")
         }
+        // Always record the foreground package (even when a game/SurfaceView has 0 text nodes)
+        // so sensitive-app denylisting and return-to-caller always know which app is underneath!
+        controller.setScreenText(
+            text = pieces.distinct().joinToString("\n").takeIf { it.isNotBlank() },
+            pkg = pkg,
+            secureWindow = assistBlocked,
+        )
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
-        android.util.Log.d("VoxaScreen", "onHandleScreenshot ${screenshot?.width ?: 0}x${screenshot?.height ?: 0}")
-        if (screenshot != null) {
-            controller.setScreenshot(screenshot)
+        if (app.voxa.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("VoxaScreen", "onHandleScreenshot ${screenshot?.width ?: 0}x${screenshot?.height ?: 0}")
         }
+        controller.setScreenshot(screenshot)
     }
 }

@@ -56,9 +56,9 @@ Builds:
     scandelete:
       - app/src/main/jniLibs
 
-# Fill in once the first signed GitHub Release exists, so F-Droid verifies the
-# reproducible build against the published APK instead of trusting ours.
-# Binaries: https://github.com/JCKGH/Sovervox/releases/download/v%v/Sovervox-%v-arm64-v8a.apk
+# F-Droid verifies its own rebuild against this published APK, so a mismatch
+# fails the build instead of shipping something different from what we signed.
+Binaries: https://github.com/JCKGH/Sovervox/releases/download/v%v/Sovervox-%v-arm64-v8a.apk
 
 AllowedAPKSigningKeys: 101dd0126afccee72eb1d2b173d511aa61e3b3c7a7e7e29c13b50011c1b7cca0
 

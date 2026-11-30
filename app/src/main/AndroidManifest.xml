@@ -119,7 +119,7 @@
     </queries>
 
     <application
-        android:name=".VoxaApp"
+        android:name=".SovervoxApp"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -128,7 +128,7 @@
         android:memtagMode="async"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Voxa"
+        android:theme="@style/Theme.Sovervox"
         android:enableOnBackInvokedCallback="true">
 
         <activity
@@ -161,7 +161,7 @@
             android:noHistory="false"
             android:launchMode="standard"
             android:taskAffinity=""
-            android:theme="@style/Theme.Voxa.Translucent" />
+            android:theme="@style/Theme.Sovervox.Translucent" />
 
         <activity
             android:name=".ui.QuickCaptureActivity"
@@ -170,7 +170,7 @@
             android:launchMode="standard"
             android:taskAffinity=""
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:theme="@style/Theme.Voxa" />
+            android:theme="@style/Theme.Sovervox" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -184,7 +184,7 @@
 
         <!-- Default Digital Assistant (corner swipe, power button, lock screen, screen text & screenshot) -->
         <service
-            android:name=".voice.VoxaVoiceInteractionService"
+            android:name=".voice.SovervoxVoiceInteractionService"
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION">
             <meta-data
@@ -196,12 +196,12 @@
         </service>
 
         <service
-            android:name=".voice.VoxaSessionService"
+            android:name=".voice.SovervoxSessionService"
             android:exported="false"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
         <service
-            android:name=".voice.VoxaRecognitionService"
+            android:name=".voice.SovervoxRecognitionService"
             android:exported="true"
             android:permission="android.permission.BIND_REMOTEVIEWS">
             <intent-filter>
@@ -214,7 +214,7 @@
 
         <!-- In-memory notification buffer for hands-free reading & replying to incoming messages -->
         <service
-            android:name=".system.VoxaNotificationListener"
+            android:name=".system.SovervoxNotificationListener"
             android:exported="true"
             android:label="@string/notification_listener_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

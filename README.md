@@ -119,7 +119,7 @@ For a release build (`minifyEnabled` + R8 resource shrinking), configure your si
 ## Architecture
 
 ```text
-app/src/main/java/app/voxa/assistant/
+app/src/main/java/app/sovervox/assistant/
 ├── assistant/      AssistantController (turn loop, lock/taint gates), OfflineFastPath
 ├── config/         ConfigStore (non-secret JSON), SecretStore (Android Keystore AES-256-GCM)
 ├── integrations/   HomeAssistantClient, NextcloudCalDavClient, NotesClient, JoplinE2ee, WeatherClient, WebAndGeoClient

@@ -5,16 +5,16 @@ plugins {
 }
 
 android {
-    namespace = 'app.voxa.assistant'
+    namespace = 'app.sovervox.assistant'
     compileSdk = 37
     buildToolsVersion = '35.0.0'
 
     defaultConfig {
-        applicationId = 'app.voxa.assistant'
+        applicationId = 'app.sovervox.assistant'
         minSdk = 34
         targetSdk = 36
-        versionCode = 28
-        versionName = '0.9.0'
+        versionCode = 29
+        versionName = '0.9.1'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
 

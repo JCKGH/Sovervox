@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:sessionService="app.voxa.assistant.voice.VoxaSessionService"
-    android:recognitionService="app.voxa.assistant.voice.VoxaRecognitionService"
-    android:settingsActivity="app.voxa.assistant.ui.MainActivity"
+    android:sessionService="app.sovervox.assistant.voice.SovervoxSessionService"
+    android:recognitionService="app.sovervox.assistant.voice.SovervoxRecognitionService"
+    android:settingsActivity="app.sovervox.assistant.ui.MainActivity"
     android:supportsAssist="true"
     android:supportsLaunchVoiceAssistFromKeyguard="true"
     android:supportsLocalInteraction="false"

@@ -71,15 +71,14 @@ class WakeWordService : Service() {
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-        @Volatile
-        private var pausedForTurn = false
+        private val handoff = WakeHandoff(SystemClock::elapsedRealtime)
 
         fun pauseForActiveTurn() {
-            pausedForTurn = true
+            handoff.reserve()
         }
 
         fun resumeAfterTurn() {
-            pausedForTurn = false
+            handoff.consume()
         }
 
         fun start(ctx: Context) {
@@ -303,24 +302,18 @@ class WakeWordService : Service() {
             var lastTriggerMs = 0L
             var preferMic = false
 
-            var pausedSince = 0L
             while (!stopFlag) {
-                if (pausedForTurn) {
+                if (handoff.pending) {
                     // Watchdog: if whatever paused the listener already finished and forgot to
                     // resume it, un-pause instead of staying deaf until the next overlay show.
-                    val nowPaused = System.currentTimeMillis()
-                    if (pausedSince == 0L) {
-                        pausedSince = nowPaused
-                    } else if (nowPaused - pausedSince > 1_500L) {
+                    if (handoff.releaseIfAbandoned {
                         val st = runCatching { SovervoxApp.instance.controller.state.value }.getOrNull()
                         val stillBusy = st != null && (st.busy || st.listening || st.speaking ||
                             st.pendingConfirmation != null || st.pendingUnlock != null)
-                        if (!stillBusy && !SovervoxVoiceInteractionService.sessionVisible) {
-                            android.util.Log.w("SovervoxWake", "Wake listener was left paused with no active turn — resuming")
-                            pausedForTurn = false
-                            pausedSince = 0L
-                            continue
-                        }
+                        !stillBusy && !SovervoxVoiceInteractionService.sessionVisible
+                    }) {
+                        android.util.Log.w("SovervoxWake", "Wake listener was left paused with no active turn — resuming")
+                        continue
                     }
                     stream?.release()
                     stream = null
@@ -390,6 +383,7 @@ class WakeWordService : Service() {
                     var zeroSinceMs = 0L
                     var lastZeroRestartMs = 0L
                     var readFailures = 0
+                    val readWindow = if (app.sovervox.assistant.BuildConfig.DEBUG) WakeReadWindow(SystemClock.elapsedRealtime()) else null
                     var lastDiagMs = 0L
                     var peakRms = 0f
                     var streamOpenedAtMs = 0L
@@ -399,7 +393,7 @@ class WakeWordService : Service() {
                         "Recorder open: source=${sourceLabel(usedSource)} interactive=${isInteractive()} keyguard=${isKeyguardLocked()}",
                     )
 
-                    while (!stopFlag && !pausedForTurn) {
+                    while (!stopFlag && !handoff.pending) {
                         if (resetStreamRequested) {
                             resetStreamRequested = false
                             stream?.release()
@@ -511,6 +505,10 @@ class WakeWordService : Service() {
                         seen += n
                         vad.acceptWaveform(chunk)
                         val speech = vad.isSpeechDetected()
+                        readWindow?.read(SystemClock.elapsedRealtime(), n, rms, speech, silenced)?.let { w ->
+                            val inputType = runCatching { recorder.routedDevice?.type }.getOrNull()
+                            android.util.Log.d("SovervoxWake", "Wake input $w interactive=${isInteractive()} keyguard=${isKeyguardLocked()} inputType=$inputType")
+                        }
                         while (!vad.empty()) vad.pop()
                         preRoll.push(chunk)
                         verifyBuffer.push(chunk)
@@ -579,7 +577,7 @@ class WakeWordService : Service() {
                                         }
                                     }
                                     lastTriggerMs = nowLoopMs
-                                    pausedForTurn = true
+                                    pauseForActiveTurn()
                                     activeStream.release()
                                     stream = null
                                     vad.reset()

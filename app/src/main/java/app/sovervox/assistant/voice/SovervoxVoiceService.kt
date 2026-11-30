@@ -212,6 +212,9 @@ class SovervoxSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwn
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         SovervoxVoiceInteractionService.sessionVisible = true
+        if (app.sovervox.assistant.BuildConfig.DEBUG) {
+            android.util.Log.d("SovervoxWake", "Session onShow interactive=${context.getSystemService(android.os.PowerManager::class.java)?.isInteractive}")
+        }
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         window?.window?.let { w ->
             @Suppress("DEPRECATION")
@@ -250,6 +253,7 @@ class SovervoxSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwn
 
     override fun onHide() {
         SovervoxVoiceInteractionService.sessionVisible = false
+        if (app.sovervox.assistant.BuildConfig.DEBUG) android.util.Log.d("SovervoxWake", "Session onHide")
         window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.setIntentLauncher(null)
         controller.exitCameraMode()

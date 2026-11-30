@@ -10,6 +10,7 @@ All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versio
 - The system prompt tells the model to admit a hidden screen rather than ask for a screenshot or invent contents.
 
 ### Fixed
+- Each wake gets a fresh microphone handoff grace period; a previous voice turn no longer causes the wake listener to reclaim the microphone while a new lock-screen session is opening.
 - The popup claimed "screen content is being excluded" on a turn that had just attached it.
 - README, install, data-flow, credits, security and contributing sections now match 0.9.1 behaviour.
 

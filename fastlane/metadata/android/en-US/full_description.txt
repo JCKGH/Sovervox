@@ -1,4 +1,6 @@
-Sovervox is a private voice assistant for GrapheneOS and de-Googled Android. It takes the Default Digital Assistant role, so the corner swipe gesture, long-press power, headset button and the lock screen all reach it — but the interesting parts run on your phone, not in a cloud.
+Sovervox is a private voice assistant for GrapheneOS and de-Googled Android, built for people who self-host. It takes the Default Digital Assistant role, so the corner swipe gesture, long-press power, headset button and the lock screen all reach it — and the privacy-sensitive parts run on your phone, not in someone else's cloud.
+
+Point it at your own Nextcloud (CalDAV/CardDAV, Tasks), Joplin Server with E2EE, Home Assistant, SearXNG, or a model on your own box over Tailscale or LAN. Nothing requires those services; if you run them, Sovervox is built for you.
 
 ON-DEVICE VOICE
 - Local wake word (open-vocabulary keyword spotting, gated by Silero VAD) and an optional local owner voiceprint, so other voices cannot trigger it.

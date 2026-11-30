@@ -1,1 +1,1 @@
-On-device voice assistant for GrapheneOS, with any OpenAI-compatible LLM.
+Private voice assistant for GrapheneOS: self-hosted LLM, Nextcloud, Joplin.

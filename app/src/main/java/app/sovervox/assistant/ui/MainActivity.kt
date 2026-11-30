@@ -173,6 +173,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         maybeShowTimerFired(intent)
+        // Returning to the foreground is a second chance if Android never reconnected the assistant service.
+        WakeWordService.ensureListening(this)
         SovervoxApp.instance.controller.refreshVoiceOutputState()
     }
 

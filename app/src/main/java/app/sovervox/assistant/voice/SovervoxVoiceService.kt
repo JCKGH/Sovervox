@@ -33,11 +33,7 @@ class SovervoxVoiceInteractionService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         instance = this
-        // Ensure wake-word service starts automatically whenever Android binds Sovervox as Default Assistant
-        val cfg = app.sovervox.assistant.config.ConfigStore.load(applicationContext)
-        if (cfg.wakeWordEnabled && !WakeWordService.running.value) {
-            WakeWordService.start(applicationContext)
-        }
+        WakeWordService.ensureListening(this)
     }
 
     override fun onShutdown() {

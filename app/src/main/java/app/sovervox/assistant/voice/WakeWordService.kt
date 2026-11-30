@@ -81,15 +81,27 @@ class WakeWordService : Service() {
             handoff.consume()
         }
 
-        fun start(ctx: Context) {
+        private const val ACTION_ENSURE = "app.sovervox.assistant.action.ENSURE_WAKE_LISTENING"
+
+        /** Used only from eligible lifecycle callbacks. A saved preference, not merely a role, opts in. */
+        fun ensureListening(ctx: Context) {
+            if (ConfigStore.load(ctx).wakeWordEnabled) requestStart(ctx, ensure = true)
+        }
+
+        // Explicit settings changes still reload the phrase and sensitivity.
+        fun start(ctx: Context) = requestStart(ctx, ensure = false)
+
+        private fun requestStart(ctx: Context, ensure: Boolean) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 _lastError.value = "Microphone permission not granted."
                 _statusDetail.value = "Needs microphone permission"
                 return
             }
-            _lastError.value = null
-            _statusDetail.value = "Starting…"
-            val intent = Intent(ctx, WakeWordService::class.java)
+            if (!ensure || !_running.value) {
+                _lastError.value = null
+                _statusDetail.value = "Starting…"
+            }
+            val intent = Intent(ctx, WakeWordService::class.java).apply { if (ensure) action = ACTION_ENSURE }
             runCatching { ContextCompat.startForegroundService(ctx, intent) }.onFailure { err ->
                 _lastError.value = "Could not start wake service: ${err.message}"
                 _statusDetail.value = "Start failed"
@@ -115,6 +127,14 @@ class WakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A start request may be queued when the user switches listening off.
+        val cfg = ConfigStore.load(applicationContext)
+        if (!cfg.wakeWordEnabled) {
+            _lastError.value = null
+            _statusDetail.value = "Off"
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             _lastError.value = "Microphone permission not granted."
             _statusDetail.value = "Needs microphone permission"
@@ -122,7 +142,6 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
         createChannel()
-        val cfg = ConfigStore.load(applicationContext)
         try {
             startForeground(
                 NOTIF_ID,
@@ -135,6 +154,9 @@ class WakeWordService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Update, assistant bind and Activity resume can arrive together. The service's main thread
+        // serializes these commands; only explicit reconfiguration may replace a healthy worker.
+        if (intent?.action == ACTION_ENSURE && worker?.isAlive == true) return START_STICKY
         // Acquire a partial CPU wakelock so Android/Doze never freezes or starves the wake-word
         // AudioRecord thread while the screen is off / locked (same pattern as Robot's Listener).
         acquireCpuWakeLock()
@@ -714,13 +736,20 @@ class WakeWordService : Service() {
 
 class WakeWordBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-            val cfg = ConfigStore.load(context.applicationContext)
-            if (cfg.wakeWordEnabled) {
-                WakeWordService.start(context.applicationContext)
+        when (intent?.action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                // Delivery of a package broadcast alone is not permission to start a microphone.
+                // Only try for the user's selected voice-interaction service; Android still enforces FGS access.
+                val us = android.content.ComponentName(context, SovervoxVoiceInteractionService::class.java)
+                if (android.service.voice.VoiceInteractionService.isActiveService(context, us)) {
+                    WakeWordService.ensureListening(context)
+                }
             }
-            // Countdown timers survive a reboot; re-arm or ring the ones that already expired.
-            runCatching { TimerScheduler.restore(context.applicationContext) }
+            Intent.ACTION_BOOT_COMPLETED -> {
+                WakeWordService.ensureListening(context)
+                // Restore timers only on boot, never because an app update happened.
+                runCatching { TimerScheduler.restore(context.applicationContext) }
+            }
         }
     }
 }

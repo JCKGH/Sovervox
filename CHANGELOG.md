@@ -2,7 +2,7 @@
 
 All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versionCode` increases monotonically.
 
-## Unreleased
+## 0.9.2 — Unreleased
 
 ### Changed
 - Screen context is now fully automatic while the phone is unlocked — the include/exclude chip is gone. The only status shown is a passive line for protected apps, and `FLAG_SECURE` screens now say they are hidden by Android instead of implying they are merely opt-in.
@@ -10,6 +10,7 @@ All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versio
 - The system prompt tells the model to admit a hidden screen rather than ask for a screenshot or invent contents.
 
 ### Fixed
+- With always-on wake enabled, updating Sovervox as the selected assistant, reconnecting the assistant service, or reopening the app restores a missing listener. Overlapping recovery requests leave a running microphone alone. A disabled wake word stays off; if Android denies a background start, open Sovervox once rather than changing sensitivity.
 - Each wake gets a fresh microphone handoff grace period; a previous voice turn no longer causes the wake listener to reclaim the microphone while a new lock-screen session is opening.
 - The popup claimed "screen content is being excluded" on a turn that had just attached it.
 - README, install, data-flow, credits, security and contributing sections now match 0.9.1 behaviour.

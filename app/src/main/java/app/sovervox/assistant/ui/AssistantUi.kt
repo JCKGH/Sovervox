@@ -522,32 +522,29 @@ fun AssistantChatPane(
             }
         }
 
-        // Screen context chip (only visible for live screen capture when unlocked — attached photos show as a thumbnail in the composer!)
-        if (!ui.isDeviceLocked && ui.screenAvailable && !ui.hasAttachedPhoto) {
+        // Screen context is fully automatic (attached whenever available and the app isn't denylisted),
+        // so the only status worth surfacing is when a protected app is being withheld — and for a
+        // FLAG_SECURE window nothing is capturable at all, so the wording must say that instead.
+        if (!ui.isDeviceLocked && ui.screenBlockedByDenylist) {
             Spacer(Modifier.height(4.dp))
-            FilterChip(
-                selected = ui.includeScreenOnNextTurn,
-                onClick = {
-                    onUserInteraction()
-                    controller.toggleIncludeScreen()
-                },
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.ScreenshotMonitor,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-                label = {
-                    val pkgLabel = ui.screenPackage?.substringAfterLast('.')?.let { " ($it)" }.orEmpty()
-                    val labelText = when {
-                        ui.screenBlockedByDenylist && !ui.includeScreenOnNextTurn -> "Protected app — tap to share screen$pkgLabel"
-                        ui.includeScreenOnNextTurn -> "Screen included$pkgLabel"
-                        else -> "Screen excluded — tap to include$pkgLabel"
-                    }
-                    Text(labelText)
-                },
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.ScreenshotMonitor,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (ui.screenSecureWindow) {
+                        "Protected app — Android hides this screen"
+                    } else {
+                        "Protected app — screen shared only when you ask"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
 
         // Seamless one-tap Unlock & Continue banner when a locked-screen request needs unlock

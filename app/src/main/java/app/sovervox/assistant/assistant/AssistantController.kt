@@ -116,9 +116,9 @@ data class AssistantUiState(
     val statusLine: String? = null,
     val pendingConfirmation: PendingConfirmation? = null,
     val pendingUnlock: PendingUnlockResume? = null,
-    val screenAvailable: Boolean = false,
     val screenBlockedByDenylist: Boolean = false,
-    val includeScreenOnNextTurn: Boolean = false,
+    // FLAG_SECURE window: Android hides both the view tree and the screenshot, so nothing is shareable.
+    val screenSecureWindow: Boolean = false,
     val hasAttachedPhoto: Boolean = false,
     val attachedPhoto: Bitmap? = null,
     val screenPackage: String? = null,
@@ -385,9 +385,7 @@ class AssistantController(private val appContext: Context) {
         )
         _state.update {
             it.copy(
-                screenAvailable = true,
                 screenBlockedByDenylist = false,
-                includeScreenOnNextTurn = true,
                 hasAttachedPhoto = true,
                 attachedPhoto = bmp,
                 screenPackage = label,
@@ -454,10 +452,8 @@ class AssistantController(private val appContext: Context) {
         }
         _state.update {
             it.copy(
-                screenAvailable = screenSnapshot.hasAny,
                 screenBlockedByDenylist = sensitive,
-                // Screen context is now part of the default turn; the chip is an opt-out.
-                includeScreenOnNextTurn = screenSnapshot.hasAny && !sensitive,
+                screenSecureWindow = mergedSecure,
                 screenPackage = screenSnapshot.packageName,
                 hasAttachedPhoto = false,
                 attachedPhoto = null,
@@ -478,9 +474,8 @@ class AssistantController(private val appContext: Context) {
         }
         _state.update {
             it.copy(
-                screenAvailable = screenSnapshot.hasAny,
                 screenBlockedByDenylist = sensitive,
-                includeScreenOnNextTurn = screenSnapshot.hasAny && !sensitive,
+                screenSecureWindow = screenSnapshot.isSecureWindow,
                 screenPackage = screenSnapshot.packageName,
             )
         }
@@ -492,19 +487,13 @@ class AssistantController(private val appContext: Context) {
         screenSnapshot = ScreenContextSnapshot()
         _state.update {
             it.copy(
-                screenAvailable = false,
                 screenBlockedByDenylist = false,
-                includeScreenOnNextTurn = false,
+                screenSecureWindow = false,
                 hasAttachedPhoto = false,
                 attachedPhoto = null,
                 screenPackage = null,
             )
         }
-    }
-
-    fun toggleIncludeScreen() {
-        if (!screenSnapshot.hasAny) return
-        _state.update { it.copy(includeScreenOnNextTurn = !it.includeScreenOnNextTurn) }
     }
 
     fun clearConversation() {
@@ -736,11 +725,10 @@ class AssistantController(private val appContext: Context) {
             scope.launch(Dispatchers.IO) { speech.local.prewarmTts(cfg.preferKittenTts) }
         }
 
+        // Screen context is automatic while unlocked: attached whenever it is available, and also for a
+        // denylisted (protected) app when the user explicitly asks about the screen.
         val sensitivePkg = SecurityPolicy.isSensitiveScreenPackage(screenSnapshot.packageName) && !screenSnapshot.isCameraPhoto
-        val explicitlyIncluded = _state.value.includeScreenOnNextTurn
-        val wantsScreen = !lockedNow && (
-            explicitlyIncluded || (!sensitivePkg && screenSnapshot.hasAny && asksAboutScreen(userText))
-        )
+        val wantsScreen = !lockedNow && screenSnapshot.hasAny && (!sensitivePkg || asksAboutScreen(userText))
         if (wantsScreen && !screenSnapshot.isCameraPhoto) {
             markSessionTainted(lockedNow)
         }
@@ -761,7 +749,6 @@ class AssistantController(private val appContext: Context) {
             it.copy(
                 busy = true,
                 statusLine = "Thinking…",
-                includeScreenOnNextTurn = false,
                 hasAttachedPhoto = false,
                 attachedPhoto = null,
                 pendingUnlock = null,
@@ -1774,7 +1761,7 @@ class AssistantController(private val appContext: Context) {
             - Use navigate_to to geocode and open HERE WeGo Maps.
             ${if (hasNc) "- Use list_reminders / add_reminder / complete_reminder for Nextcloud reminders (Tasks.org)." else ""}
             ${if (hasHa) "- For smart home control, call ha_list_entities first if you are unsure of the exact entity_id, then ha_call_service." else ""}
-            The screen (text + screenshot) is attached automatically while the phone is unlocked unless the user opted out or the app is on the sensitive denylist; use it directly without asking for a screenshot. When a camera photo is attached, also use it.
+            The screen (text + screenshot) is attached automatically while the phone is unlocked; for apps on the sensitive denylist it is shared only when the user asks about the screen. Use it directly without asking for a screenshot. When a camera photo is attached, also use it. If no screen content is attached and the user asks about the screen anyway (e.g. a banking app that sets FLAG_SECURE), say what you can see from the screenshot or that Android is hiding the screen — do not invent its contents.
             $lockNote$extra
         """.trimIndent()
     }
@@ -1837,9 +1824,10 @@ class AssistantController(private val appContext: Context) {
     private fun asksAboutScreen(q: String): Boolean {
         val low = q.lowercase()
         val triggers = listOf(
-            "on my screen", "on screen", "this screen", "this page", "what am i looking at",
-            "what is this", "summarize this", "translate this", "read this", "explain this",
-            "screenshot", "what's this", "whats this",
+            "on my screen", "on screen", "the screen", "this screen", "this page", "what am i looking at",
+            "what is this", "what's this", "whats this", "does this say", "look at this",
+            "this email", "this message", "this document", "summarize this", "translate this",
+            "read this", "explain this", "screenshot",
         )
         return triggers.any { it in low }
     }

@@ -127,7 +127,7 @@ app/src/main/java/app/sovervox/assistant/
 ├── security/       SecurityPolicy (lock-screen matrix, prompt-injection taint, sensitive-app denylist)
 ├── system/         ContactsHelper, CalendarHelper, DeviceActions, MediaLauncher, MessageBuffer, ChatApps, TimerScheduler, ChatHistoryStore
 ├── ui/             MainActivity, AssistantUi (overlay sheet + chat pane), CameraCaptureLayer, QuickCaptureActivity, TrampolineActivity, MarkdownFormatter
-└── voice/          VoxaVoiceService (VoiceInteractionService/Session), WakeWordService, WakePhraseEncoder, SpeechEngine, LocalSherpaSpeech, SpeakerVerifier, LocalVoiceModels
+└── voice/          SovervoxVoiceService (VoiceInteractionService/Session), WakeWordService, WakePhraseEncoder, SpeechEngine, LocalSherpaSpeech, SpeakerVerifier, LocalVoiceModels
 ```
 
 ---

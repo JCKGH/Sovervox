@@ -16,7 +16,7 @@ Pre-1.0 and developed in the open. Expect rough edges and occasional breaking co
 
 - **GitHub Releases** — download the newest `Sovervox-<version>-arm64-v8a.apk`, check its published SHA-256, then install it. Release builds are signed with a dedicated Sovervox release key; its certificate fingerprint is `10:1D:D0:12:6A:FC:CE:E7:2E:B1:D2:B1:73:D5:11:AA:61:E3:B3:C7:A7:E7:E2:9C:13:B5:00:11:C1:B7:CC:A0` (SHA-256, also pinned in [`docs/verifying-releases.md`](docs/verifying-releases.md)). A build signed by anything else is not ours.
 - **Obtainium** — add this repository as an app source and let it track Releases.
-- **F-Droid** — submission is in progress; until it is accepted, use one of the two options above.
+- **F-Droid** — submission is in progress ([recipe and notes](docs/fdroid/)); until it is accepted, use one of the two options above.
 - **Requirements** — GrapheneOS or de-Googled Android 14+ on `arm64-v8a` (Pixel-class hardware). No Google Play Services, no Firebase, no analytics, no account.
 
 After installing: set Sovervox as your Default Digital Assistant, enable both screen-reading switches on that Android settings page, add an OpenAI-compatible endpoint and key, then download the on-device speech models from Settings.

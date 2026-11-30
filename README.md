@@ -8,12 +8,38 @@ It pairs **on-device voice privacy** — local wake word, local Owner Voiceprint
 
 ---
 
+## Status
+
+Pre-1.0 and developed in the open. Expect rough edges and occasional breaking config changes between releases; `versionCode` increases monotonically (currently 29 / `0.9.1`), and every release below carries a signed APK plus its SHA-256 so you can verify what you install.
+
+## Install
+
+- **GitHub Releases** — download the newest `Sovervox-<version>-arm64-v8a.apk`, check its published SHA-256, then install it. Release builds are signed with a dedicated Sovervox release key; its certificate fingerprint is `10:1D:D0:12:6A:FC:CE:E7:2E:B1:D2:B1:73:D5:11:AA:61:E3:B3:C7:A7:E7:E2:9C:13:B5:00:11:C1:B7:CC:A0` (SHA-256, also pinned in [`docs/verifying-releases.md`](docs/verifying-releases.md)). A build signed by anything else is not ours.
+- **Obtainium** — add this repository as an app source and let it track Releases.
+- **F-Droid** — submission is in progress; until it is accepted, use one of the two options above.
+- **Requirements** — GrapheneOS or de-Googled Android 14+ on `arm64-v8a` (Pixel-class hardware). No Google Play Services, no Firebase, no analytics, no account.
+
+After installing: set Sovervox as your Default Digital Assistant, enable both screen-reading switches on that Android settings page, add an OpenAI-compatible endpoint and key, then download the on-device speech models from Settings.
+
+## What leaves your phone
+
+Sovervox has no project-run backend — nothing passes through a server operated by the author. Per turn, only what the turn needs is sent, directly from your phone to the endpoint you configured:
+
+| Data | Destination | When |
+|---|---|---|
+| Your prompt, recent chat turns, available tool results | Your OpenAI-compatible API | Every turn (unless handled by the offline fast-path) |
+| On-screen text and screenshot | Your API, as part of that turn | While unlocked; denylisted/`FLAG_SECURE` screens per the rules above |
+| Audio | Your API, only if cloud STT is enabled | Otherwise stays on-device |
+| Weather / geocoding query | Open-Meteo, OpenStreetMap Nominatim | Only when you ask for weather or maps |
+
+On-device: wake word, voiceprint, STT, and TTS all run locally once the models are downloaded. Screen text, screenshots, notification buffers, and unencrypted model I/O live in RAM only; API keys, tokens, private notes, and voiceprint embeddings are encrypted with the hardware Keystore.
+
 ## Highlights
 
 ### Native System Overlay & Multimodal Vision
 - **Default Digital Assistant (`VoiceInteractionService`)**: Summon Sovervox over any app from the corner swipe gesture, long-press power button, headset trigger, lock screen, or hands-free wake word.
 - **Fluid Bottom-Sheet Gesture Handle**: Drag down to dismiss or drag up to expand directly into the full app without losing conversation state.
-- **Screen Context (`AssistStructure` + Screenshot)**: Understands what is on your screen when unlocked (including Android 17+ foreground assist & screenshot capture), with a one-tap opt-out chip, automatic `FLAG_SECURE` detection, and a **sensitive-app denylist** (password managers, 2FA authenticators, Signal/Molly/Session/Element, banking/crypto apps, and system Settings are excluded unless you explicitly tap to share). Screen captures stay in RAM only for the active turn.
+- **Screen Context (`AssistStructure` + Screenshot)**: Understands what is on your screen while unlocked, automatically and with no button to press (Android 17+ foreground assist & screenshot capture). A **sensitive-app denylist** (password managers, 2FA authenticators, Signal/Molly/Session/Element, banking/crypto apps, system Settings) keeps those screens out of the model unless your own wording asks about the screen ("what does this say", "summarize this page"), and `FLAG_SECURE` apps are reported as hidden rather than silently empty. Screen captures stay in RAM only for the active turn.
 - **Zero-Task In-Overlay Camera & Gallery Sharing**: Capture a photo right inside the overlay viewfinder (`CameraX`, decoded straight into RAM with zero temp files) or share images directly from galleries and cloud photo apps (e.g., Immich) into Sovervox.
 
 ### 100% On-Device Voice Pipeline (`sherpa-onnx`)
@@ -110,7 +136,16 @@ Native `sherpa-onnx` binaries (`arm64-v8a`), the open-vocabulary KWS model, Sile
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-For a release build (`minifyEnabled` + R8 resource shrinking), configure your signing key and run `./gradlew --no-daemon assembleRelease`.
+For a release build (`minifyEnabled` + R8 resource shrinking), create `keystore.properties` in the repo root (git-ignored):
+
+```properties
+storeFile=/absolute/path/to/release.jks
+storePassword=…
+keyAlias=sovervox
+keyPassword=…
+```
+
+then run `./gradlew --no-daemon assembleRelease`; the signed APK lands in `app/build/outputs/apk/release/`. Without the file the release build still compiles, just unsigned, which is enough for F-Droid-style rebuilds.
 
 > **Linux `aarch64` host note:** Google's Maven-distributed `aapt2` binary is `x86_64`. When building on native ARM64 Linux (e.g., Fedora Asahi), point Gradle at a native `aarch64` `aapt2` binary via `~/.gradle/gradle.properties` or `-Pandroid.aapt2FromMavenOverride=/path/to/aapt2`.
 
@@ -131,6 +166,22 @@ app/src/main/java/app/sovervox/assistant/
 ```
 
 ---
+
+## Credits
+
+Sovervox stands on a lot of other people's work: [`sherpa-onnx`](https://github.com/k2-fsa/sherpa-onnx) and ONNX Runtime for on-device inference; NeMo **Parakeet**, **Kokoro**, **Kitten**, **TitaNet**, and **Silero VAD** for the speech models; `espeak-ng` for phonetic data; [Open-Meteo](https://open-meteo.com/) and [OpenStreetMap Nominatim](https://nominatim.org/) for keyless weather and geocoding; the Joplin E2EE (JED01/StringV1) format for notes; and AndroidX, CameraX, Media3, and OkHttp on the plumbing side.
+
+Model weights are downloaded from their upstream releases at first run and are never redistributed in this repository.
+
+## Security
+
+Screen text, API keys, and passwords are the interesting attack surface here, so reports are welcome. Open an issue for anything low-risk; for an actual vulnerability, say so in the title and give reproduction steps (Android version, app version, which provider/integration, and what leaked or executed).
+
+Scope worth poking at: prompt-injection paths into tainted tool calls, `AssistStructure` parsing, redirect handling on API clients, CalDAV `href` trust, Keystore `SecretStore` usage, and lock-screen gating.
+
+## Contributing
+
+Issues and pull requests are welcome — bug reports with the version string and a `logcat` excerpt are the most useful thing you can send. Please run `./gradlew testDebugUnitTest` before opening a PR, keep new URI or permission logic unit-tested, and explain in the commit message *why* a change is needed rather than just what it does. Feature work is easier to merge when it stays in the app's existing shape (controller state + Compose UI, no new frameworks).
 
 ## License
 

@@ -7,6 +7,7 @@ app/build/
 *.iml
 *.jks
 *.keystore
+keystore.properties
 
 # Downloaded verified native libs & wake/VAD/espeak assets (fetch with ./tools/fetch_voice_assets.sh)
 app/src/main/jniLibs/

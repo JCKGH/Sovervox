@@ -1,0 +1,6 @@
+- Renamed to Sovervox.
+- Screen context is automatic while unlocked; no include button.
+- Protected apps share the screen only when you ask; FLAG_SECURE screens say they are hidden.
+- Local notes encrypted at rest.
+- CalDAV href responses verified same-origin.
+- Fixed screen capture being dropped when the overlay opened.

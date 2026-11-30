@@ -1,0 +1,1 @@
+On-device voice assistant for GrapheneOS, with any OpenAI-compatible LLM.

@@ -31,9 +31,10 @@ data class LocalVoiceOption(
  * On-device STT (NVIDIA Parakeet TDT 0.6B v3 int8) and streaming TTS (Kokoro v1.0 or Kitten Nano 0.8)
  * via sherpa-onnx. Audio never leaves the phone when local speech is enabled.
  */
-class LocalSherpaSpeech(private val ctx: Context) {
+class LocalSherpaSpeech(private val ctx: Context) : LocalSpeech {
     private val sttLock = Any()
     private val ttsLock = Any()
+    private val sessionLock = Any()
     private var recognizer: OfflineRecognizer? = null
     private var tts: OfflineTts? = null
     private var ttsBundleLoaded: LocalVoiceBundle? = null
@@ -41,8 +42,10 @@ class LocalSherpaSpeech(private val ctx: Context) {
     @Volatile
     private var activeTrack: AudioTrack? = null
 
+
+    /** Bumped by every stop so a running attempt notices it lost the speaker. */
     @Volatile
-    private var stopFlag = false
+    private var session = 0L
 
     // Release heavy ~900 MB local STT/TTS ONNX models after 12 minutes of inactivity so idle RAM drops
     // from ~1 GB down to ~100 MB without impacting responsiveness during active conversations.
@@ -75,7 +78,9 @@ class LocalSherpaSpeech(private val ctx: Context) {
         }
     }
 
-    fun isLocalSttReady(): Boolean = LocalModelManager.isInstalled(ctx, LocalVoiceBundle.STT_PARAKEET_V3)
+    override fun isLocalSttReady(): Boolean = LocalModelManager.isInstalled(ctx, LocalVoiceBundle.STT_PARAKEET_V3)
+
+    override fun hasLocalTts(preferKitten: Boolean): Boolean = availableLocalTtsBundle(preferKitten) != null
 
     fun availableLocalTtsBundle(preferKitten: Boolean): LocalVoiceBundle? {
         val order = if (preferKitten) {
@@ -90,7 +95,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
      * Preloads Parakeet STT in the background while the user is speaking so transcription starts
      * immediately when speech ends rather than paying ONNX load latency afterward.
      */
-    fun prewarmStt() {
+    override fun prewarmStt() {
         if (!isLocalSttReady()) return
         synchronized(sttLock) {
             if (recognizer == null) {
@@ -100,7 +105,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
     }
 
     /** Preloads local TTS in the background while the LLM is generating a response. */
-    fun prewarmTts(preferKitten: Boolean) {
+    override fun prewarmTts(preferKitten: Boolean) {
         val bundle = availableLocalTtsBundle(preferKitten) ?: return
         synchronized(ttsLock) {
             if (tts == null || ttsBundleLoaded != bundle) {
@@ -113,7 +118,7 @@ class LocalSherpaSpeech(private val ctx: Context) {
         }
     }
 
-    fun transcribePcm(pcm16Le: ByteArray, sampleRate: Int = 16_000): Result<String> = runCatching {
+    override fun transcribePcm(pcm16Le: ByteArray, sampleRate: Int): Result<String> = runCatching {
         val floats = FloatArray(pcm16Le.size / 2)
         for (i in floats.indices) {
             val lo = pcm16Le[i * 2].toInt() and 0xFF
@@ -143,96 +148,140 @@ class LocalSherpaSpeech(private val ctx: Context) {
      * Streams synthesized sentences directly into AudioTrack via [TtsStreamCallback] so playback starts
      * as soon as the first sentence is ready instead of waiting for the entire reply.
      */
-    fun speak(text: String, speakerId: Int = 3, speed: Float = 1.0f, preferKitten: Boolean = false): Result<Unit> = runCatching {
+    override fun speakTracked(
+        text: String,
+        speakerId: Int,
+        speed: Float,
+        preferKitten: Boolean,
+        isCurrent: () -> Boolean,
+    ): LocalSpeakOutcome {
         val clean = sanitizeForEspeak(text)
-        if (clean.isEmpty()) return@runCatching
-        stopFlag = false
+        if (clean.isEmpty()) return LocalSpeakOutcome.Spoken
+        val epoch = synchronized(sessionLock) {
+            if (!isCurrent()) return LocalSpeakOutcome.Canceled
+            silenceTrackLocked()
+            ++session
+        }
+        val attempt = LocalSpeakSession(epoch, { session != epoch }, isCurrent)
+        if (attempt.cancelled()) return LocalSpeakOutcome.Canceled
 
-        synchronized(ttsLock) {
-            val bundle = availableLocalTtsBundle(preferKitten)
-                ?: error("No local TTS voice model downloaded.")
-            val engine = if (tts != null && ttsBundleLoaded == bundle) {
-                tts!!
-            } else {
-                tts?.release()
-                loadTts(bundle).also {
-                    tts = it
-                    ttsBundleLoaded = bundle
+        var out: AudioTrack? = null
+        try {
+            // The shared engine is only held while synthesizing. Draining a started track (which can last
+            // seconds) is unbounded work, so the next reply must not wait behind the lock for it.
+            val rendered = synchronized(ttsLock) render@{
+                if (attempt.cancelled()) return@render null
+                val bundle = availableLocalTtsBundle(preferKitten)
+                    ?: error("No local TTS voice model downloaded.")
+                val engine = if (tts != null && ttsBundleLoaded == bundle) {
+                    tts!!
+                } else {
+                    tts?.release()
+                    loadTts(bundle).also {
+                        tts = it
+                        ttsBundleLoaded = bundle
+                    }
                 }
-            }
 
-            val sr = engine.sampleRate().takeIf { it > 0 } ?: 24_000
-            val maxSid = (engine.numSpeakers() - 1).coerceAtLeast(0)
-            val safeSid = speakerId.coerceIn(0, maxSid)
-            val genCfg = GenerationConfig(
-                sid = safeSid,
-                speed = speed.coerceIn(0.6f, 1.8f),
-                extra = if (bundle == LocalVoiceBundle.TTS_KOKORO_V1) mapOf("lang" to "en-us") else null,
-            )
+                val sr = engine.sampleRate().takeIf { it > 0 } ?: 24_000
+                val maxSid = (engine.numSpeakers() - 1).coerceAtLeast(0)
+                val safeSid = speakerId.coerceIn(0, maxSid)
+                val genCfg = GenerationConfig(
+                    sid = safeSid,
+                    speed = speed.coerceIn(0.6f, 1.8f),
+                    extra = if (bundle == LocalVoiceBundle.TTS_KOKORO_V1) mapOf("lang" to "en-us") else null,
+                )
 
-            val track = buildAudioTrack(sr)
-            activeTrack = track
-            var started = false
-            var totalFramesWritten = 0L
+                // Own track per attempt: a replacing request stops this one, it never inherits its samples.
+                val track = buildAudioTrack(sr)
+                out = track
+                synchronized(sessionLock) {
+                    if (attempt.cancelled()) return@render null
+                    activeTrack = track
+                }
+                var started = false
+                var totalFramesWritten = 0L
 
-            try {
                 val cb = TtsStreamCallback { chunk ->
-                    if (stopFlag) return@TtsStreamCallback false
+                    if (attempt.cancelled()) return@TtsStreamCallback false
                     if (chunk.isEmpty()) return@TtsStreamCallback true
                     if (!started) {
-                        track.play()
-                        started = true
+                        synchronized(sessionLock) {
+                            if (attempt.cancelled()) return@TtsStreamCallback false
+                            track.play()
+                            started = true
+                        }
                     }
-                    val written = writeChunk(track, chunk)
+                    val written = try {
+                        writeChunk(track, chunk, attempt)
+                    } catch (t: Throwable) {
+                        if (attempt.cancelled()) 0 else throw t
+                    }
                     totalFramesWritten += written
-                    written == chunk.size && !stopFlag
+                    if (attempt.cancelled()) false else written == chunk.size
                 }
                 engine.generateWithConfigAndCallback(clean, genCfg, cb)
                 cb.failure()?.let { throw it }
-
-                if (totalFramesWritten > 0L && !stopFlag) {
-                    // Drain the entire AudioTrack buffer so the end of the reply is never chopped off.
-                    val maxWaitMs = ((totalFramesWritten * 1000L / sr) + 1_500L).coerceAtMost(90_000L)
-                    val deadline = System.currentTimeMillis() + maxWaitMs
-                    var lastHead = -1L
-                    var stuckTicks = 0
-                    while (!stopFlag && System.currentTimeMillis() < deadline) {
-                        val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                        if (head >= totalFramesWritten) break
-                        if (head == lastHead) {
-                            stuckTicks++
-                            if (stuckTicks > 25) break // ~1.25s stalled safety break
-                        } else {
-                            lastHead = head
-                            stuckTicks = 0
-                        }
-                        val remainingMs = ((totalFramesWritten - head) * 1000L / sr).coerceIn(20L, 60L)
-                        Thread.sleep(remainingMs)
-                    }
-                    if (!stopFlag) Thread.sleep(120L)
-                }
-            } finally {
-                runCatching {
-                    if (stopFlag) {
-                        track.pause()
-                        track.flush()
-                    } else {
-                        track.stop()
-                    }
-                    track.release()
-                }
-                if (activeTrack === track) activeTrack = null
-                scheduleIdleUnload()
+                check(totalFramesWritten > 0L || attempt.cancelled()) { "Local TTS returned no audio." }
+                Rendered(track, totalFramesWritten, sr)
             }
+
+            if (rendered != null && rendered.frames > 0L && !attempt.cancelled()) {
+                drain(rendered.track, rendered.frames, rendered.sampleRate, attempt)
+            }
+            return attempt.outcome(null)
+        } catch (t: Throwable) {
+            return attempt.outcome(t)
+        } finally {
+            out?.let { track ->
+                synchronized(sessionLock) {
+                    if (activeTrack === track) activeTrack = null
+                    if (attempt.cancelled()) {
+                        runCatching { track.pause() }
+                        runCatching { track.flush() }
+                    } else {
+                        runCatching { track.stop() }
+                    }
+                    runCatching { track.release() }
+                }
+            }
+            scheduleIdleUnload()
         }
     }
 
-    private fun writeChunk(track: AudioTrack, samples: FloatArray): Int {
+    private class Rendered(val track: AudioTrack, val frames: Long, val sampleRate: Int)
+
+    /** Waits for the buffer to reach the speaker so the reply's tail is not chopped off. */
+    private fun drain(track: AudioTrack, frames: Long, sampleRate: Int, attempt: LocalSpeakSession) {
+        val maxWaitMs = ((frames * 1000L / sampleRate) + 1_500L).coerceAtMost(90_000L)
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        var lastHead = -1L
+        var stuckTicks = 0
+        while (!attempt.cancelled() && System.currentTimeMillis() < deadline) {
+            val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            if (head >= frames) break
+            if (head == lastHead) {
+                stuckTicks++
+                if (stuckTicks > 25) break // ~1.25s stalled safety break
+            } else {
+                lastHead = head
+                stuckTicks = 0
+            }
+            Thread.sleep(((frames - head) * 1000L / sampleRate).coerceIn(20L, 60L))
+        }
+        if (!attempt.cancelled()) Thread.sleep(120L)
+    }
+
+    internal fun writeChunk(track: AudioTrack, samples: FloatArray, attempt: LocalSpeakSession): Int {
         var offset = 0
-        while (!stopFlag && offset < samples.size) {
+        while (!attempt.cancelled() && offset < samples.size) {
             val n = minOf(4096, samples.size - offset)
             val written = track.write(samples, offset, n, AudioTrack.WRITE_BLOCKING)
-            if (written <= 0) break
+            if (written <= 0) {
+                if (attempt.cancelled()) break
+                error("AudioTrack rejected a PCM write ($written).")
+            }
+            attempt.markEmitted()
             offset += written
         }
         return offset
@@ -266,14 +315,18 @@ class LocalSherpaSpeech(private val ctx: Context) {
             }
     }
 
-    fun stopSpeaking() {
-        stopFlag = true
-        runCatching {
-            activeTrack?.pause()
-            activeTrack?.flush()
-            activeTrack?.release()
-        }
+    private fun silenceTrackLocked() {
+        val track = activeTrack ?: return
         activeTrack = null
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+    }
+
+    override fun stopSpeaking() {
+        synchronized(sessionLock) {
+            ++session
+            silenceTrackLocked() // The interrupted worker still releases its own track in finally.
+        }
     }
 
     fun releaseAll() {

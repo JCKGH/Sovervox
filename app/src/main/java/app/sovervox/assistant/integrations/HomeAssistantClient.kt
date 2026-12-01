@@ -67,32 +67,15 @@ class HomeAssistantClient(
         }
     }
 
-    fun callService(
+    internal fun callService(
         baseUrl: String,
         token: String,
-        domain: String,
-        service: String,
-        entityId: String?,
-        extraDataJson: String?,
+        call: HomeServiceCall,
     ): Result<String> = runCatching {
-        val cleanDomain = domain.trim().lowercase()
-        val cleanService = service.trim().lowercase()
-        require(cleanDomain.matches(Regex("[a-z0-9_]+"))) { "Invalid HA domain: $domain" }
-        require(cleanService.matches(Regex("[a-z0-9_]+"))) { "Invalid HA service: $service" }
-
-        val payload = if (!extraDataJson.isNullOrBlank()) {
-            runCatching { JSONObject(extraDataJson) }.getOrDefault(JSONObject())
-        } else {
-            JSONObject()
-        }
-        if (!entityId.isNullOrBlank() && !payload.has("entity_id")) {
-            payload.put("entity_id", entityId.trim())
-        }
-
-        val url = "${baseUrl.trim().trimEnd('/')}/api/services/$cleanDomain/$cleanService"
+        val url = "${baseUrl.trim().trimEnd('/')}/api/services/${call.domain}/${call.service}"
         val req = Request.Builder()
             .url(url)
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .post(call.payload.toRequestBody(JSON_MEDIA))
             .header("Authorization", "Bearer ${token.trim()}")
             .header("Accept", "application/json")
             .build()
@@ -100,8 +83,8 @@ class HomeAssistantClient(
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) error("HTTP ${resp.code}: ${body.take(180)}")
             val changedCount = runCatching { JSONArray(body).length() }.getOrDefault(0)
-            "Called $cleanDomain.$cleanService" +
-                (entityId?.let { " on $it" }.orEmpty()) +
+            "Called ${call.domain}.${call.service}" +
+                (if (call.targetLabel.isEmpty()) "" else " on ${call.targetLabel}") +
                 if (changedCount > 0) " ($changedCount state update(s))." else "."
         }
     }

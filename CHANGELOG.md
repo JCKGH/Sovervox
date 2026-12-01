@@ -11,6 +11,8 @@ All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versio
 
 ### Fixed
 - With always-on wake enabled, updating Sovervox as the selected assistant, reconnecting the assistant service, or reopening the app restores a missing listener. Overlapping recovery requests leave a running microphone alone. A disabled wake word stays off; if Android denies a background start, open Sovervox once rather than changing sensitivity.
+- Lock-screen HomeKit/Home Assistant commands now use the actual target: a generic power command for named lights or ordinary switches is sent to their own device service. Thermostats, fans and humidifiers also support routine controls without unlocking. Security devices, indirect routines and unscoped calls still require unlocking.
+- Unlock & Continue stops the outgoing voice before resuming once. If you unlock first, the request stays available under Continue; it does not run by itself. Interrupted or already-spoken replies no longer restart through a second voice engine.
 - Each wake gets a fresh microphone handoff grace period; a previous voice turn no longer causes the wake listener to reclaim the microphone while a new lock-screen session is opening.
 - The popup claimed "screen content is being excluded" on a turn that had just attached it.
 - README, install, data-flow, credits, security and contributing sections now match 0.9.1 behaviour.

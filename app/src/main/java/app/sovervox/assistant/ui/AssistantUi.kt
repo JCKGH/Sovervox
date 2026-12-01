@@ -549,6 +549,19 @@ fun AssistantChatPane(
 
         // Seamless one-tap Unlock & Continue banner when a locked-screen request needs unlock
         ui.pendingUnlock?.let { lockedReq ->
+            // Already unlocked (e.g. biometric unlock mid-turn): the card stays, but it is now a plain
+            // Continue tap for the request that was made on the lock screen.
+            val stillLocked = ui.isDeviceLocked
+            val promptSnippet = lockedReq.prompt.trim().let {
+                if (it.length <= 90) it else it.take(89).trimEnd() + "…"
+            }
+            val title = if (stillLocked) "Unlock required to continue" else "Continue your lock-screen request"
+            val body = if (stillLocked) {
+                lockedReq.reason
+            } else {
+                "“$promptSnippet” — not run yet."
+            }
+            val label = if (stillLocked) "Unlock & Continue" else "Continue"
             Spacer(Modifier.height(8.dp))
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -560,10 +573,10 @@ fun AssistantChatPane(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text("Unlock required to continue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text(lockedReq.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = {
@@ -574,7 +587,7 @@ fun AssistantChatPane(
                     ) {
                         Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Unlock & Continue")
+                        Text(label)
                     }
                 }
             }

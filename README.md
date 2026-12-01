@@ -27,7 +27,7 @@ Sovervox fills that gap from the other direction. The privacy-sensitive half —
 - **Acts like a system assistant.** Corner swipe, long-press power, headset button, lock screen, or a hands-free wake phrase — over whatever you're doing, without switching apps.
 - **Keeps your voice local.** On-device wake word with an optional local voiceprint so other voices don't trigger it, on-device speech-to-text and text-to-speech. Audio only leaves the phone if you turn cloud speech on.
 - **Reads the screen without being nosy.** While unlocked it knows what's on screen. Password managers, 2FA apps, private messengers and banking apps stay off the wire unless you ask about what's on screen.
-- **Respects the lock screen.** Calls, texts and anything that changes state wait behind an *Unlock & Continue* card instead of firing from a locked phone.
+- **Respects the lock screen.** You can turn off a named light or adjust a thermostat without unlocking. Calls, texts and protected home actions (locks, security alarms, scenes or scripts) wait for *Unlock & Continue*. Unlocking alone doesn't run them.
 - **Distrusts what it reads.** Text from the web, a notification or the screen is treated as untrusted; if it tries to trigger something, you get an Approve/Cancel card with the exact payload.
 - **Runs your phone hands-free.** Calls, texts, notification replies, timers, alarms, media, weather, maps, contacts, calendar, reminders, notes, smart home, search.
 - **Shows you things.** Ask about what's in front of you — the camera opens inside the sheet and the photo is decoded straight into memory.
@@ -39,7 +39,7 @@ Sovervox fills that gap from the other direction. The privacy-sensitive half —
 |---|---|
 | Nextcloud (CalDAV/CardDAV, Tasks) | Read, create, move and complete events and reminders; resolve contacts |
 | Joplin Server (or Nextcloud Notes) | Read and write notes with E2EE left switched on; encrypted local notes too |
-| Home Assistant | Find entities and call services, confirming risky domains |
+| Home Assistant | Find devices and control named lights, ordinary switches, thermostats, fans and humidifiers while locked. [Lock-screen rules](docs/security.md#lock-screen) |
 | vLLM, Ollama, llama.cpp, LiteLLM, MLX | Use it as the brain, over Tailscale or LAN |
 | SearXNG | Search through it instead of a provider's built-in search |
 | AntennaPod, Jellyfin/Finamp, VLC, Musicolet | Drive playback and match podcast subscriptions |

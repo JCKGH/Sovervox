@@ -101,7 +101,8 @@ END:VCALENDAR</cal:calendar-data>
             assertEquals(1, found.size)
             assertEquals("light.kitchen", found[0].entityId)
 
-            val called = ha.callService(server.url("").toString(), "tok", "light", "turn_on", "light.kitchen", """{"brightness_pct":80}""").getOrThrow()
+            val call = HomeServiceCall.parse("light", "turn_on", "light.kitchen", """{"brightness_pct":80}""")
+            val called = ha.callService(server.url("").toString(), "tok", call).getOrThrow()
             assertTrue(called.contains("light.turn_on"))
             val req = server.takeRequest()
             assertEquals("/api/states", req.path)

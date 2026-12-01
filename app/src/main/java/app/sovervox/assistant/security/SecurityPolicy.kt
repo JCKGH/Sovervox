@@ -1,5 +1,7 @@
 package app.sovervox.assistant.security
 
+import app.sovervox.assistant.integrations.HomeServiceCall
+
 /**
  * Centralized security & privacy policy engine for Sovervox.
  *
@@ -49,15 +51,6 @@ object SecurityPolicy {
         "add_reminder",
     )
 
-    /** High-risk Home Assistant domains that can physically unlock doors, open garages, or disarm alarms. */
-    val HIGH_RISK_HA_DOMAINS: Set<String> = setOf(
-        "lock",
-        "alarm_control_panel",
-        "cover",
-        "script",
-        "homeassistant",
-        "shell_command",
-    )
 
     /** Tools whose return values come from untrusted external parties/pages and taint the session. */
     val UNTRUSTED_SOURCE_TOOLS: Set<String> = setOf(
@@ -123,27 +116,19 @@ object SecurityPolicy {
         return SENSITIVE_APP_PATTERNS.any { pkg.contains(it) }
     }
 
-    fun isHighRiskHaAction(domain: String, service: String): Boolean {
-        val d = domain.trim().lowercase()
-        val s = service.trim().lowercase()
-        if (d in HIGH_RISK_HA_DOMAINS) return true
-        return s.contains("unlock") || s.contains("disarm") || s.contains("open_cover")
-    }
-
-    fun isBlockedWhileLocked(
+    internal fun isBlockedWhileLocked(
         toolName: String,
-        haDomain: String? = null,
-        haService: String? = null,
+        haCall: HomeServiceCall? = null,
         allowWritesWhenLocked: Boolean = false,
     ): Boolean {
         if (toolName in LOCK_BLOCKED_TOOLS) return true
         if (toolName in LOCK_WRITE_TOOLS && !allowWritesWhenLocked) return true
-        if (toolName == "ha_call_service" && isHighRiskHaAction(haDomain.orEmpty(), haService.orEmpty())) return true
+        if (toolName == "ha_call_service" && haCall?.routine != true) return true
         return false
     }
 
-    fun needsConfirmationUnderTaint(toolName: String, tainted: Boolean, haDomain: String? = null, haService: String? = null): Boolean {
-        if (toolName == "ha_call_service" && isHighRiskHaAction(haDomain.orEmpty(), haService.orEmpty())) {
+    internal fun needsConfirmationUnderTaint(toolName: String, tainted: Boolean, haCall: HomeServiceCall? = null): Boolean {
+        if (toolName == "ha_call_service" && haCall?.routine != true) {
             return true
         }
         return tainted && toolName in TAINT_SENSITIVE_TOOLS

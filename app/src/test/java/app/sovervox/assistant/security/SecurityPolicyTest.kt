@@ -1,10 +1,13 @@
 package app.sovervox.assistant.security
 
+import app.sovervox.assistant.integrations.HomeServiceCall
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SecurityPolicyTest {
+    private fun action(domain: String, service: String) = HomeServiceCall.parse(domain, service, "$domain.fixture", null)
+
     @Test
     fun blocksPersonalAndHighRiskHaWhileLocked() {
         assertTrue(SecurityPolicy.isBlockedWhileLocked("list_calendar_events"))
@@ -16,10 +19,10 @@ class SecurityPolicyTest {
         assertFalse(SecurityPolicy.isBlockedWhileLocked("add_calendar_event", allowWritesWhenLocked = true))
 
         // High-risk HA actions blocked while locked, lights allowed
-        assertTrue(SecurityPolicy.isBlockedWhileLocked("ha_call_service", "lock", "unlock"))
-        assertTrue(SecurityPolicy.isBlockedWhileLocked("ha_call_service", "cover", "open_cover"))
-        assertTrue(SecurityPolicy.isBlockedWhileLocked("ha_call_service", "alarm_control_panel", "alarm_disarm"))
-        assertFalse(SecurityPolicy.isBlockedWhileLocked("ha_call_service", "light", "turn_on"))
+        assertTrue(SecurityPolicy.isBlockedWhileLocked("ha_call_service", action("lock", "unlock")))
+        assertTrue(SecurityPolicy.isBlockedWhileLocked("ha_call_service", action("cover", "open_cover")))
+        assertTrue(SecurityPolicy.isBlockedWhileLocked("ha_call_service", action("alarm_control_panel", "alarm_disarm")))
+        assertFalse(SecurityPolicy.isBlockedWhileLocked("ha_call_service", action("light", "turn_on")))
     }
 
     @Test
@@ -34,9 +37,9 @@ class SecurityPolicyTest {
 
     @Test
     fun requiresConfirmationWhenTaintedOrHighRiskHa() {
-        assertTrue(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haDomain = "lock", haService = "unlock"))
-        assertFalse(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haDomain = "light", haService = "turn_on"))
-        assertTrue(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = true, haDomain = "light", haService = "turn_on"))
+        assertTrue(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haCall = action("lock", "unlock")))
+        assertFalse(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = false, haCall = action("light", "turn_on")))
+        assertTrue(SecurityPolicy.needsConfirmationUnderTaint("ha_call_service", tainted = true, haCall = action("light", "turn_on")))
         assertTrue(SecurityPolicy.needsConfirmationUnderTaint("delete_calendar_event", tainted = true))
         assertTrue(SecurityPolicy.needsConfirmationUnderTaint("dismiss_alarm", tainted = true))
         // Everyday playback, timers, flashlight, maps, and notes search stay friction-free under screen context

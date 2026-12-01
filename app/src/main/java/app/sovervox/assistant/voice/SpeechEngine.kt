@@ -4,12 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.speech.tts.TextToSpeech
 import androidx.core.content.ContextCompat
 import app.sovervox.assistant.config.SovervoxConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
@@ -25,7 +22,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Locale
 import kotlin.math.sqrt
 
 /**
@@ -37,11 +33,12 @@ import kotlin.math.sqrt
 class SpeechEngine(
     private val ctx: Context,
     private val http: OkHttpClient,
+    val local: LocalSpeech = LocalSherpaSpeech(ctx),
+    private val cloudVoice: CloudVoice = CloudTtsPlayback(ctx, http),
+    private val systemTts: SpeechTts = AndroidTtsVoice(ctx),
 ) {
-    val local = LocalSherpaSpeech(ctx)
     companion object {
         private const val SAMPLE_RATE = 16_000
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val WAV_MEDIA = "audio/wav".toMediaType()
 
         internal fun pcmToWav(pcm: ByteArray, sampleRate: Int = SAMPLE_RATE): ByteArray {
@@ -69,36 +66,19 @@ class SpeechEngine(
     @Volatile
     private var stopRequested = false
 
-    @Volatile
-    private var mediaPlayer: MediaPlayer? = null
+    /** Bumped by every new request and every stop; only the matching epoch is allowed to speak. */
+    private val epoch = java.util.concurrent.atomic.AtomicLong()
 
-    @Volatile
-    private var cloudLatch: java.util.concurrent.CountDownLatch? = null
+    private val playback = PlaybackSlot()
 
-    @Volatile
-    private var androidTts: TextToSpeech? = null
-
-    @Volatile
-    private var androidTtsReady = false
+    /** Serializes stop against request registration only; never held while audio plays. */
+    private val registration = Any()
 
     fun hasRecordPermission(): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     fun stopRecording() {
         stopRequested = true
-    }
-
-    fun stopSpeaking() {
-        local.stopSpeaking()
-        cloudLatch?.countDown()
-        cloudLatch = null
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
-        mediaPlayer = null
-        runCatching { File(ctx.cacheDir, "sovervox_tts.mp3").delete() }
-        runCatching { androidTts?.stop() }
     }
 
     /**
@@ -248,92 +228,121 @@ class SpeechEngine(
         }
     }
 
-    fun speak(cfg: SovervoxConfig, apiKey: String?, text: String) {
+    /**
+     * Speaks [text] on the best available backend and returns once the audio has finished (or was stopped).
+     * A newer request always wins: everything below is gated on [isCurrent] plus this engine's own epoch,
+     * so superseded work can neither start a second voice nor stop the reply that replaced it.
+     */
+    fun speak(cfg: SovervoxConfig, apiKey: String?, text: String, isCurrent: () -> Boolean = { true }) {
         if (text.isBlank()) return
-        stopSpeaking()
+        // A caller whose turn is already gone must leave live audio alone instead of stopping it.
+        val epoch = beginRequest(isCurrent) ?: return
+        val alive = { this.epoch.get() == epoch && isCurrent() }
         val spoken = text.replace(Regex("[*_`#]+"), "").take(1_600)
 
-        if (cfg.useLocalTts && local.availableLocalTtsBundle(cfg.preferKittenTts) != null) {
-            val localRes = local.speak(
+        if (cfg.useLocalTts && local.hasLocalTts(cfg.preferKittenTts)) {
+            val outcome = local.speakTracked(
                 text = spoken,
                 speakerId = cfg.localTtsSpeakerId,
                 preferKitten = cfg.preferKittenTts,
-            )
-            if (localRes.isSuccess) return
-        }
-
-        val audioResult = runCatching {
-            val base = cfg.ttsBaseUrl.trim().trimEnd('/')
-            val url = if (base.endsWith("/audio/speech")) base else "$base/audio/speech"
-            val payload = JSONObject().apply {
-                put("model", cfg.ttsModel.trim())
-                put("voice", cfg.ttsVoice.trim())
-                put("input", spoken)
-                put("response_format", "mp3")
-            }
-            val req = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(JSON_MEDIA))
-                .apply { if (!apiKey.isNullOrBlank()) header("Authorization", "Bearer ${apiKey.trim()}") }
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("TTS HTTP ${resp.code}")
-                resp.body?.bytes() ?: error("Empty TTS audio")
+            ) { alive() }
+            when (outcome) {
+                LocalSpeakOutcome.Spoken, LocalSpeakOutcome.Canceled -> return
+                // Half a sentence in the user's ear must not be followed by a second voice; a failure
+                // before the first sample may still fall back, but only while this request is still live.
+                is LocalSpeakOutcome.Failed -> if (outcome.emittedAudio || !alive()) return
             }
         }
+        if (!alive()) return
 
-        val bytes = audioResult.getOrNull()
+        val bytes = runCatching { cloudVoice.synthesize(cfg, apiKey, spoken) }.getOrNull()
+        if (!alive()) return
         if (bytes != null && bytes.isNotEmpty()) {
-            val tmp = File(ctx.cacheDir, "sovervox_tts.mp3")
-            tmp.writeBytes(bytes)
-            val latch = java.util.concurrent.CountDownLatch(1)
-            cloudLatch = latch
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                setDataSource(tmp.absolutePath)
-                setOnCompletionListener {
-                    it.release()
-                    if (mediaPlayer === it) mediaPlayer = null
-                    tmp.delete()
-                    latch.countDown()
-                }
-                setOnErrorListener { player, _, _ ->
-                    player.release()
-                    if (mediaPlayer === player) mediaPlayer = null
-                    tmp.delete()
-                    latch.countDown()
-                    true
-                }
-                prepare()
-                start()
-            }
-            mediaPlayer = mp
-            runCatching { latch.await(90, java.util.concurrent.TimeUnit.SECONDS) }
-            if (cloudLatch === latch) cloudLatch = null
-            return
-        }
-
-        if (cfg.useAndroidTtsFallback) {
-            speakAndroidFallback(spoken)
+            playCloud(epoch, bytes, spoken, cfg.useAndroidTtsFallback, alive)
+        } else if (cfg.useAndroidTtsFallback) {
+            speakSystem(epoch, spoken, alive)
         }
     }
 
-    private fun speakAndroidFallback(text: String) {
-        if (androidTts == null) {
-            androidTts = TextToSpeech(ctx.applicationContext) { status ->
-                androidTtsReady = status == TextToSpeech.SUCCESS
-                if (androidTtsReady) {
-                    androidTts?.language = Locale.getDefault()
-                    androidTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sovervox_reply")
-                }
-            }
-        } else if (androidTtsReady) {
-            androidTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sovervox_reply")
+    private fun playCloud(
+        epoch: Long,
+        bytes: ByteArray,
+        spoken: String,
+        allowSystemFallback: Boolean,
+        alive: () -> Boolean,
+    ) {
+        // One file per request: a replacement can write its own audio without truncating ours.
+        val file = File(ctx.cacheDir, "sovervox_tts_$epoch.mp3")
+        if (runCatching { file.writeBytes(bytes) }.isFailure) {
+            runCatching { file.delete() }
+            if (allowSystemFallback) speakSystem(epoch, spoken, alive)
+            return
         }
+
+        val done = java.util.concurrent.CountDownLatch(1)
+        // Losing the claim must not stop the player of the reply that won it, so the owner closure only
+        // touches the backend once this request actually owns the slot.
+        val owned = java.util.concurrent.atomic.AtomicBoolean()
+        val claimed = playback.claim(epoch, alive) {
+            if (owned.get()) cloudVoice.stop()
+            runCatching { file.delete() }
+            done.countDown()
+        }
+        if (!claimed) {
+            runCatching { file.delete() }
+            return
+        }
+        owned.set(true)
+
+        val started = runCatching {
+            cloudVoice.play(file, alive) { done.countDown() }
+        }.getOrDefault(false)
+        if (!started) {
+            // Never reached the speaker (prepare/start failed), so a fallback voice cannot overlap anything.
+            playback.release(epoch)
+            runCatching { file.delete() }
+            if (allowSystemFallback) speakSystem(epoch, spoken, alive)
+            return
+        }
+
+        runCatching { done.await(90, java.util.concurrent.TimeUnit.SECONDS) }
+        playback.release(epoch)
+        // Audio that did start stays the only voice, even when it ended in a mid-stream error.
+    }
+
+    /**
+     * Blocks through init and playback so the caller's turn stays live while the platform voice talks —
+     * otherwise a follow-up listener could grab the mic over it.
+     */
+    private fun speakSystem(epoch: Long, spoken: String, alive: () -> Boolean) {
+        if (!alive()) return
+        val owned = java.util.concurrent.atomic.AtomicBoolean()
+        val claimed = playback.claim(epoch, alive) { if (owned.get()) systemTts.stop() }
+        if (!claimed) return
+        owned.set(true)
+        runCatching { systemTts.speak(spoken, alive) }
+        playback.release(epoch)
+    }
+
+    /** Stops local, network and platform speech and invalidates every in-flight request. */
+    fun stopSpeaking() = synchronized(registration) { stopAndAdvance() }
+
+    /**
+     * Registers this request as the newest. The check and the stop/take-over run under the same short lock,
+     * so an already-canceled caller can neither silence live audio nor claim the slot it just freed.
+     * Returns the epoch to use, or null when [isCurrent] is already false.
+     */
+    private fun beginRequest(isCurrent: () -> Boolean): Long? = synchronized(registration) {
+        if (!isCurrent()) return@synchronized null
+        stopAndAdvance()
+        epoch.get()
+    }
+
+    /** Caller holds [registration]; every step is bounded (pause/flush, player release, TTS stop). */
+    private fun stopAndAdvance() {
+        epoch.incrementAndGet()
+        local.stopSpeaking()
+        playback.releaseAll()
+        runCatching { systemTts.stop() }
     }
 }

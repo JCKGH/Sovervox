@@ -402,7 +402,7 @@ object ToolDefinitions {
                     mapOf(
                         "domain" to prop("string", "HA service domain, e.g. light, switch, climate, cover, lock, scene, script, media_player"),
                         "service" to prop("string", "Service name, e.g. turn_on, turn_off, toggle, set_temperature, lock, unlock"),
-                        "entity_id" to prop("string", "Target entity_id, e.g. light.living_room"),
+                        "entity_id" to prop("string", "Exact HA entity ID, e.g. light.living_room. For several lights use comma-separated IDs from ha_list_entities. Required for lock-screen control; never guess."),
                         "data_json" to prop("string", "Optional JSON object of extra service fields, e.g. {\"brightness_pct\": 50}"),
                     ),
                     listOf("domain", "service"),

@@ -10,6 +10,7 @@ import app.sovervox.assistant.config.ConfigStore
 import app.sovervox.assistant.config.SecretStore
 import app.sovervox.assistant.config.SovervoxConfig
 import app.sovervox.assistant.integrations.HomeAssistantClient
+import app.sovervox.assistant.integrations.HomeServiceCall
 import app.sovervox.assistant.integrations.NextcloudCalDavClient
 import app.sovervox.assistant.integrations.NotesBackend
 import app.sovervox.assistant.integrations.NotesClient
@@ -137,7 +138,10 @@ data class AssistantUiState(
  * - Mandatory explicit confirmation gate for make_call, send_sms, and reply_to_message (never bypassed by LLM output).
  * - Screen text & screenshot stay in RAM only while the session is open, and are sent ONLY when the user opts in or asks about the screen.
  */
-class AssistantController(private val appContext: Context) {
+class AssistantController(
+    private val appContext: Context,
+    private val homeToken: () -> String? = { SecretStore.read(appContext, ConfigStore.SECRET_HA_TOKEN) },
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val http = OpenAiClient.defaultHttpClient()
     private val llm = OpenAiClient(http)
@@ -161,17 +165,19 @@ class AssistantController(private val appContext: Context) {
     private var voiceConfirmJob: Job? = null
     private var pendingUnlockResume: PendingUnlockResume? = null
 
+
     init {
         refreshVoiceOutputState()
     }
 
     fun isDeviceLocked(): Boolean {
-        val km = appContext.getSystemService(KeyguardManager::class.java)
-        return runCatching { km?.isKeyguardLocked == true }.getOrDefault(false)
+        return runCatching { appContext.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: true }.getOrDefault(true)
     }
 
     /**
      * Refreshes lock state, isolates unlocked chat history while locked, and updates voice output toggle.
+     * A keyguard change only *shows* the pending lock-screen request on either side of the unlock; it never
+     * consumes or re-submits it, because only the explicit Continue/Unlock button may do that.
      */
     fun refreshVoiceOutputState() {
         val cfg = ConfigStore.load(appContext)
@@ -183,7 +189,7 @@ class AssistantController(private val appContext: Context) {
                 isDeviceLocked = locked,
                 voiceOutputEnabled = effectiveSpeak,
                 messages = visibleMessages,
-                pendingUnlock = if (locked) pendingUnlockResume else null,
+                pendingUnlock = pendingUnlockResume,
             )
         }
     }
@@ -213,13 +219,26 @@ class AssistantController(private val appContext: Context) {
         runCatching { launchExternal(intent) }
     }
 
+    /**
+     * Explicit user gesture on the pending-unlock card. Without a pending request this is a no-op; when the
+     * keyguard is already gone it consumes the request once and resumes it directly (the keyguard trampoline
+     * would otherwise need a second dismissal), otherwise it raises the keyguard first.
+     */
     fun requestUnlockAndContinue() {
+        if (pendingUnlockResume == null) return
+        if (!isDeviceLocked()) {
+            onUnlockedResumePending()
+            return
+        }
         runCatching { launchExternal(TrampolineActivity.unlockIntent(appContext)) }
     }
 
     fun onUnlockedResumePending() {
+        if (isDeviceLocked()) return
         val pending = pendingUnlockResume
         pendingUnlockResume = null
+        // Consume once. A duplicate dismissal callback must not stop the already-resumed reply.
+        if (pending != null) stopCurrent()
         lockedUiMessages.clear()
         lockedApiHistory.clear()
         lockedSessionTainted = false
@@ -259,7 +278,6 @@ class AssistantController(private val appContext: Context) {
             }
             UnlockResumeAction.SUBMIT_PROMPT -> {
                 SovervoxVoiceInteractionService.instance?.showOverlay(fromKeyguard = false, autoListen = false)
-                activeJob?.cancel()
                 activeJob = scope.launch {
                     submitPromptInternal(pending.prompt, spokenInput = pending.spokenInput)
                 }
@@ -513,6 +531,8 @@ class AssistantController(private val appContext: Context) {
     }
 
     fun stopCurrent() {
+        activeJob?.cancel()
+        activeJob = null
         voiceConfirmJob?.cancel()
         voiceConfirmJob = null
         speech.stopRecording()
@@ -520,17 +540,20 @@ class AssistantController(private val appContext: Context) {
         WakeWordService.resumeAfterTurn()
         pendingGate?.complete(false)
         pendingGate = null
-        activeJob?.cancel()
-        activeJob = null
         _state.update { it.copy(busy = false, listening = false, speaking = false, amplitude = 0f, statusLine = null, pendingConfirmation = null) }
     }
 
     fun resolveConfirmation(approved: Boolean) {
-        voiceConfirmJob?.cancel()
-        voiceConfirmJob = null
-        pendingGate?.complete(approved)
+        val gate = pendingGate ?: return
         pendingGate = null
-        _state.update { it.copy(pendingConfirmation = null) }
+        voiceConfirmJob?.let { job ->
+            job.cancel()
+            speech.stopSpeaking()
+            speech.stopRecording()
+        }
+        voiceConfirmJob = null
+        _state.update { it.copy(pendingConfirmation = null, speaking = false, listening = false, statusLine = null) }
+        gate.complete(approved)
     }
 
     fun startVoiceTurn() {
@@ -594,7 +617,7 @@ class AssistantController(private val appContext: Context) {
                     _state.update { it.copy(busy = false, statusLine = null) }
                 }
             } finally {
-                WakeWordService.resumeAfterTurn()
+                if (stillCurrent()) WakeWordService.resumeAfterTurn()
             }
         }
     }
@@ -608,7 +631,15 @@ class AssistantController(private val appContext: Context) {
         }
     }
 
-    private fun speakIfAllowed(cfg: SovervoxConfig, apiKey: String?, text: String, followUpEligible: Boolean = false) {
+    private suspend fun speakIfAllowed(cfg: SovervoxConfig, apiKey: String?, text: String, followUpEligible: Boolean = false) {
+        val turn = kotlin.coroutines.coroutineContext[Job] ?: return
+        fun offerFollowUp() {
+            if (followUpEligible && cfg.followUpConversationMode && speech.hasRecordPermission()) {
+                scope.launch(Dispatchers.Main) {
+                    if (activeJob === turn && !_state.value.busy) startVoiceTurn()
+                }
+            }
+        }
         if (!_state.value.voiceOutputEnabled) {
             // Nothing will be spoken, so nothing else releases the wake listener for this turn.
             // While the sheet is still on screen the listener stays paused (it used to contend with
@@ -616,24 +647,23 @@ class AssistantController(private val appContext: Context) {
             if (!app.sovervox.assistant.voice.SovervoxVoiceInteractionService.sessionVisible) {
                 WakeWordService.resumeAfterTurn()
             }
-            if (followUpEligible && cfg.followUpConversationMode && speech.hasRecordPermission()) {
-                scope.launch { startVoiceTurn() }
-            }
+            offerFollowUp()
             return
         }
-        scope.launch(Dispatchers.IO) {
-            WakeWordService.pauseForActiveTurn()
-            _state.update { it.copy(speaking = true) }
-            try {
-                speech.speak(cfg, apiKey, text)
-            } finally {
+        WakeWordService.pauseForActiveTurn()
+        _state.update { it.copy(speaking = true) }
+        try {
+            withContext(Dispatchers.IO) {
+                speech.speak(cfg, apiKey, text) { turn.isActive && _state.value.voiceOutputEnabled }
+            }
+        } finally {
+            // stopCurrent owns cleanup on cancellation. A late worker must not touch the replacement.
+            if (turn.isActive) {
                 _state.update { it.copy(speaking = false) }
                 WakeWordService.resumeAfterTurn()
-                if (followUpEligible && cfg.followUpConversationMode && speech.hasRecordPermission() && !_state.value.busy) {
-                    scope.launch(Dispatchers.Main.immediate) { startVoiceTurn() }
-                }
             }
         }
+        offerFollowUp()
     }
 
     private fun activeApiHistory(locked: Boolean): MutableList<JSONObject> =
@@ -647,6 +677,8 @@ class AssistantController(private val appContext: Context) {
     }
 
     private suspend fun submitPromptInternal(userText: String, spokenInput: Boolean) {
+        pendingUnlockResume = null
+        _state.update { it.copy(pendingUnlock = null) }
         val cfg = ConfigStore.load(appContext)
         val apiKey = SecretStore.read(appContext, ConfigStore.SECRET_LLM_KEY)
         val lockedNow = isDeviceLocked()
@@ -787,6 +819,10 @@ class AssistantController(private val appContext: Context) {
         var hitLockBlock = false
         while (steps < 6) {
             steps++
+            if (!lockedNow && isDeviceLocked()) {
+                finishInterruptedByRelock(cfg, apiKey)
+                return
+            }
             val messagesForCall = buildList {
                 add(JSONObject().put("role", "system").put("content", buildSystemPrompt(cfg, hasHa, hasNc, lockedNow)))
                 // Keep historical turns compact and text-safe: strip base64 image_url parts from
@@ -823,6 +859,10 @@ class AssistantController(private val appContext: Context) {
             // Self-heal if the configured visionModel is actually a text-only model (e.g. DeepSeek V4.1 Flash
             // returning HTTP 400 on `image_url`): auto-pick a real multimodal vision model from the provider's
             // /models catalog, save it to Settings, and retry the exact turn transparently!
+            if (!lockedNow && isDeviceLocked()) {
+                finishInterruptedByRelock(cfg, apiKey)
+                return
+            }
             if (result is LlmTurnResult.Error &&
                 snapshotForTurn?.screenshot != null &&
                 steps == 1 &&
@@ -831,6 +871,10 @@ class AssistantController(private val appContext: Context) {
                 val fallbackVision = withContext(Dispatchers.IO) {
                     llm.fetchModelCatalog(cfg.llmBaseUrl, apiKey).getOrNull()?.visionModels
                         ?.firstOrNull { !it.equals(modelToUse, ignoreCase = true) }
+                }
+                if (!lockedNow && isDeviceLocked()) {
+                    finishInterruptedByRelock(cfg, apiKey)
+                    return
                 }
                 if (!fallbackVision.isNullOrBlank()) {
                     ConfigStore.save(appContext, cfg.copy(visionModel = fallbackVision))
@@ -868,6 +912,11 @@ class AssistantController(private val appContext: Context) {
                 }
             }
 
+            if (!lockedNow && isDeviceLocked()) {
+                finishInterruptedByRelock(cfg, apiKey)
+                return
+            }
+
             when (result) {
                 is LlmTurnResult.Error -> {
                     android.util.Log.w("SovervoxChat", "turn failed (model=$modelToUse): ${result.message}")
@@ -884,15 +933,26 @@ class AssistantController(private val appContext: Context) {
                 }
                 is LlmTurnResult.ToolCalls -> {
                     apiHistory += result.rawAssistantMessage
+                    var interruptedByRelock = false
                     for (call in result.calls) {
-                        _state.update { it.copy(statusLine = "Running ${call.name.replace('_', ' ')}…") }
-                        val (toolOutput, blockedByLock) = executeTool(call, cfg, userText, spokenInput, lockedNow)
+                        // Complete the tool message group for history without running its remaining actions.
+                        val (toolOutput, blockedByLock) = if (interruptedByRelock) {
+                            "Not run: phone relocked during this request." to true
+                        } else {
+                            _state.update { it.copy(statusLine = "Running ${call.name.replace('_', ' ')}…") }
+                            executeTool(call, cfg, userText, spokenInput, lockedNow)
+                        }
                         if (blockedByLock) hitLockBlock = true
+                        if (blockedByLock && !lockedNow) interruptedByRelock = true
                         apiHistory += JSONObject()
                             .put("role", "tool")
                             .put("tool_call_id", call.id)
                             .put("name", call.name)
                             .put("content", toolOutput)
+                    }
+                    if (interruptedByRelock) {
+                        finishInterruptedByRelock(cfg, apiKey)
+                        return
                     }
                     _state.update { it.copy(statusLine = "Thinking…") }
                 }
@@ -903,43 +963,89 @@ class AssistantController(private val appContext: Context) {
         _state.update { it.copy(busy = false, statusLine = null) }
     }
 
-    private suspend fun executeTool(
+    /**
+     * A turn that started unlocked must not replay itself after the keyguard comes back: the re-submission
+     * would duplicate the user message and every action already taken, and the unlocked history is no
+     * longer what the keyguard shows. Stop here with a neutral note in the locked-only transcript.
+     */
+    private suspend fun finishInterruptedByRelock(cfg: SovervoxConfig, apiKey: String?) {
+        pendingUnlockResume = null
+        refreshVoiceOutputState()
+        val note = "Locked again mid-answer, so this turn stopped here. Unlock and ask again if you need the rest."
+        appendItem(ChatRole.TOOL_NOTE, note, locked = true)
+        _state.update { it.copy(busy = false, statusLine = null, pendingUnlock = null, speaking = false) }
+        speakIfAllowed(cfg, apiKey, note, followUpEligible = false)
+    }
+
+    internal suspend fun executeTool(
         call: ToolCallRequest,
         cfg: SovervoxConfig,
         originalUserPrompt: String,
         spokenInput: Boolean,
         locked: Boolean,
     ): Pair<String, Boolean> {
+        // Detect a relock before parsing or dispatching: the turn that started unlocked must send nothing else.
+        fun interrupted() = "Phone relocked; this action was not sent and will not be replayed." to true
+        if (!locked && isDeviceLocked()) return interrupted()
         val args = call.arguments()
-        val haDomain = if (call.name == "ha_call_service") args.optString("domain") else null
-        val haService = if (call.name == "ha_call_service") args.optString("service") else null
+        val home = if (call.name == "ha_call_service") try {
+            HomeServiceCall.parse(args.optString("domain"), args.optString("service"), args.opt("entity_id"), args.optString("data_json"))
+        } catch (_: Exception) {
+            return "Invalid Home Assistant request; resolve exact entity IDs and use one unambiguous target and a valid data object. No action was sent." to false
+        } else null
 
-        if (locked && SecurityPolicy.isBlockedWhileLocked(call.name, haDomain, haService, cfg.allowWritesWhenLocked)) {
-            val reason = if (call.name == "ha_call_service") {
-                "Unlock your phone to run security-sensitive smart-home actions ($haDomain.$haService)."
-            } else {
-                "Unlock your phone to continue — Sovervox protects personal data and actions while locked."
+        fun deferUntilUnlock(): Pair<String, Boolean> {
+            if (!locked) return interrupted() // Never put an unlocked user's prompt on the keyguard.
+            // The keyguard may already be gone (unlocked while the turn was in flight): the card is still a
+            // deliberate tap, so never claim the lock-specific button is there when it isn't.
+            val unlockedNow = !isDeviceLocked()
+            val reason = when {
+                home != null && !home.targeted ->
+                    if (unlockedNow) {
+                        "Use the continue button and confirm which device to use — ${home.domain}.${home.service} has no exact target."
+                    } else {
+                        "Unlock your phone and confirm which device to use — ${home.domain}.${home.service} has no exact target."
+                    }
+                home != null ->
+                    if (unlockedNow) {
+                        "Use the continue button for this smart-home action (${home.domain}.${home.service}); it isn't limited to a supported everyday control."
+                    } else {
+                        "Unlock your phone for this smart-home action (${home.domain}.${home.service}); it isn't limited to a supported everyday control."
+                    }
+                else ->
+                    if (unlockedNow) {
+                        "Use the continue button to go on — Sovervox protects personal data and actions on a lock screen."
+                    } else {
+                        "Unlock your phone to continue — Sovervox protects personal data and actions while locked."
+                    }
             }
+            val label = if (unlockedNow) "Continue" else "Unlock & Continue"
             pendingUnlockResume = PendingUnlockResume(
                 prompt = originalUserPrompt,
                 reason = reason,
                 spokenInput = spokenInput,
             )
             _state.update { it.copy(pendingUnlock = pendingUnlockResume) }
-            appendItem(ChatRole.TOOL_NOTE, "$reason Tap 'Unlock & Continue' below.", locked = locked)
-            return "Blocked because the phone is locked. Tell the user concisely to tap 'Unlock & Continue' and Sovervox will finish their request automatically." to true
+            appendItem(ChatRole.TOOL_NOTE, "$reason Tap '$label' below.", locked = true)
+            return (if (unlockedNow) {
+                "Not sent yet. Tell the user concisely to tap 'Continue' and Sovervox will finish their request automatically."
+            } else {
+                "Blocked because the phone is locked. Tell the user concisely to tap 'Unlock & Continue' and Sovervox will finish their request automatically."
+            }) to true
+        }
+        if ((locked || isDeviceLocked()) && SecurityPolicy.isBlockedWhileLocked(call.name, home, cfg.allowWritesWhenLocked)) {
+            return deferUntilUnlock()
         }
 
         val tainted = isSessionTainted(locked)
-        if (SecurityPolicy.needsConfirmationUnderTaint(call.name, tainted, haDomain, haService)) {
-            val isHighRiskHa = call.name == "ha_call_service" && SecurityPolicy.isHighRiskHaAction(haDomain.orEmpty(), haService.orEmpty())
-            val title = if (isHighRiskHa) {
-                "Confirm ${haDomain}.${haService}?"
+        if (SecurityPolicy.needsConfirmationUnderTaint(call.name, tainted, home)) {
+            val title = if (home != null) {
+                "Confirm ${home.domain}.${home.service}?"
             } else {
                 "Confirm ${call.name.replace('_', ' ')}?"
             }
-            val subtitle = if (isHighRiskHa) {
-                args.optString("entity_id").ifBlank { "Security-sensitive Home Assistant action" }
+            val subtitle = if (home != null) {
+                home.targetLabel.ifBlank { "Home Assistant service data" }
             } else {
                 "Prompt-injection guard: external content was read earlier in this chat"
             }
@@ -954,6 +1060,7 @@ class AssistantController(private val appContext: Context) {
                 cfg = cfg,
                 spokenInput = spokenInput,
             )
+            if (!locked && isDeviceLocked()) return interrupted()
             if (!approved) {
                 appendItem(ChatRole.TOOL_NOTE, "Cancelled ${call.name.replace('_', ' ')}.", locked = locked)
                 return "User declined confirmation for ${call.name}." to false
@@ -1555,7 +1662,7 @@ class AssistantController(private val appContext: Context) {
             }
 
             "ha_list_entities" -> withContext(Dispatchers.IO) {
-                val token = SecretStore.read(appContext, ConfigStore.SECRET_HA_TOKEN)
+                val token = homeToken()
                     ?: return@withContext "Error: Home Assistant token not configured."
                 ha.listEntities(
                     cfg.homeAssistantUrl,
@@ -1574,23 +1681,16 @@ class AssistantController(private val appContext: Context) {
                 )
             }
 
-            "ha_call_service" -> withContext(Dispatchers.IO) {
-                val token = SecretStore.read(appContext, ConfigStore.SECRET_HA_TOKEN)
-                    ?: return@withContext "Error: Home Assistant token not configured."
-                ha.callService(
-                    cfg.homeAssistantUrl,
-                    token,
-                    args.optString("domain"),
-                    args.optString("service"),
-                    args.optString("entity_id").takeIf { it.isNotBlank() },
-                    args.optString("data_json").takeIf { it.isNotBlank() },
-                ).fold(
-                    onSuccess = {
-                        appendItem(ChatRole.TOOL_NOTE, it)
-                        it
-                    },
-                    onFailure = { "Error calling Home Assistant service: ${it.message}" },
-                )
+            "ha_call_service" -> {
+                val command = checkNotNull(home)
+                val result = withContext(Dispatchers.IO) {
+                    val token = homeToken() ?: return@withContext Result.failure(IllegalStateException("Home Assistant token not configured."))
+                    // Recheck here, after token lookup and immediately before the HTTP call.
+                    if ((locked && !command.routine) || (!locked && isDeviceLocked())) null
+                    else ha.callService(cfg.homeAssistantUrl, token, command)
+                } ?: return deferUntilUnlock()
+                result.fold(onSuccess = { appendItem(ChatRole.TOOL_NOTE, it, locked = locked); it },
+                    onFailure = { "Error calling Home Assistant service: ${it.message}" })
             }
 
             "web_search" -> withContext(Dispatchers.IO) {
@@ -1662,16 +1762,18 @@ class AssistantController(private val appContext: Context) {
             val apiKey = SecretStore.read(appContext, ConfigStore.SECRET_LLM_KEY)
             voiceConfirmJob?.cancel()
             voiceConfirmJob = scope.launch(Dispatchers.IO) {
+                val voice = coroutineContext[Job] ?: return@launch
+                fun current() = voice.isActive && gate.isActive
                 try {
-                    if (_state.value.voiceOutputEnabled) {
-                        _state.update { it.copy(speaking = true) }
-                        speech.speak(cfg, apiKey, "${card.title} Say yes to confirm or cancel.")
-                        _state.update { it.copy(speaking = false) }
+                    if (current() && _state.value.voiceOutputEnabled) {
+                        _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(speaking = true) else it }
+                        speech.speak(cfg, apiKey, "${card.title} Say yes to confirm or cancel.") { current() && _state.value.voiceOutputEnabled }
+                        _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(speaking = false) else it }
                     }
-                    if (!gate.isActive) return@launch
-                    _state.update { it.copy(listening = true, statusLine = "Say 'yes' or 'cancel'…") }
+                    if (!current()) return@launch
+                    _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(listening = true, statusLine = "Say 'yes' or 'cancel'…") else it }
                     val wav = speech.recordUntilSilence(maxDurationMs = 6_000L, silenceStopMs = 1_200L)
-                    _state.update { it.copy(listening = false) }
+                    _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(listening = false) else it }
                     if (wav != null && gate.isActive) {
                         val txt = speech.transcribe(cfg, apiKey, wav).getOrNull()?.trim()?.lowercase().orEmpty()
                         when {
@@ -1684,7 +1786,7 @@ class AssistantController(private val appContext: Context) {
                 } catch (_: Throwable) {
                     // User can still tap Approve / Cancel on the card
                 } finally {
-                    _state.update { it.copy(listening = false, speaking = false) }
+                    _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(listening = false, speaking = false) else it }
                 }
             }
         }
@@ -1692,10 +1794,12 @@ class AssistantController(private val appContext: Context) {
         return try {
             gate.await()
         } finally {
-            voiceConfirmJob?.cancel()
-            voiceConfirmJob = null
-            pendingGate = null
-            _state.update { it.copy(pendingConfirmation = null) }
+            if (pendingGate === gate) {
+                voiceConfirmJob?.cancel()
+                voiceConfirmJob = null
+                pendingGate = null
+                _state.update { it.copy(pendingConfirmation = null, listening = false, speaking = false) }
+            }
         }
     }
 
@@ -1709,7 +1813,9 @@ class AssistantController(private val appContext: Context) {
         val item = ChatItem(role = role, text = text, attachedScreen = attachedScreen, photoPreview = photoPreview)
         val bucket = if (locked) lockedUiMessages else unlockedUiMessages
         bucket += item
-        _state.update { it.copy(messages = bucket.toList()) }
+        // Route the item by its originating turn, but render only the current keyguard's transcript.
+        if (isDeviceLocked() != _state.value.isDeviceLocked) refreshVoiceOutputState()
+        else _state.update { it.copy(messages = (if (it.isDeviceLocked) lockedUiMessages else unlockedUiMessages).toList()) }
         if (!locked) {
             recordHistory(role, text)
         }
@@ -1760,7 +1866,7 @@ class AssistantController(private val appContext: Context) {
             - Use take_photo if the user asks you to look at something with their camera and no photo is attached yet.
             - Use navigate_to to geocode and open HERE WeGo Maps.
             ${if (hasNc) "- Use list_reminders / add_reminder / complete_reminder for Nextcloud reminders (Tasks.org)." else ""}
-            ${if (hasHa) "- For smart home control, call ha_list_entities first if you are unsure of the exact entity_id, then ha_call_service." else ""}
+            ${if (hasHa) "- For home or HomeKit requests use ha_list_entities (including to read state) and ha_call_service, NOT open_app. Lights, ordinary switches, thermostats, fans and humidifiers work while locked. Resolve rooms/names to exact entity IDs, then use the device's own domain (light.turn_on, switch.turn_off, climate.set_temperature). Group only same-domain IDs; ask if ambiguous. Do not substitute a scene, script, or helper. Ask for Unlock & Continue only if the native tool actually returns that requirement. Never claim success without a successful tool result." else ""}
             The screen (text + screenshot) is attached automatically while the phone is unlocked; for apps on the sensitive denylist it is shared only when the user asks about the screen. Use it directly without asking for a screenshot. When a camera photo is attached, also use it. If no screen content is attached and the user asks about the screen anyway (e.g. a banking app that sets FLAG_SECURE), say what you can see from the screenshot or that Android is hiding the screen — do not invent its contents.
             $lockNote$extra
         """.trimIndent()

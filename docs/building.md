@@ -35,6 +35,10 @@ keyPassword=…
 
 Then `./gradlew --no-daemon assembleRelease` writes a signed APK to `app/build/outputs/apk/release/`. Without the file the build still succeeds unsigned, which is what F-Droid-style rebuilds do.
 
+## Native dependency source
+
+[Native voice sources](native-voice-sources.md) lists the upstream source revisions and build recipes for the packaged voice libraries and models. The Sovervox release APK targets `arm64-v8a`. Its own source archive contains the same files as its public release tag, without the Git history.
+
 ## Linux `aarch64` hosts
 
 Google's Maven-distributed `aapt2` is `x86_64`. On native ARM64 Linux (Fedora Asahi, Asahi Ubuntu) put an `aarch64` `aapt2` in `~/.gradle/gradle.properties`:

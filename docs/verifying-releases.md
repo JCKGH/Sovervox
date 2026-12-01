@@ -34,7 +34,7 @@ sha256sum Sovervox-x.y.z-arm64-v8a.apk
 
 ## 3. F-Droid
 
-F-Droid builds Sovervox from source and signs it with F-Droid's key, not the release key, so the fingerprints differ there. Once the app is listed, the F-Droid build is the easier path — F-Droid also runs its own reproducible-build comparison against the published APK.
+Sovervox is not listed on F-Droid. The [draft recipe](fdroid/) requests a reproducible build using the same signing certificate as the GitHub release. That comparison has to pass before that distribution path is available.
 
 ## Release key custody
 

@@ -16,4 +16,4 @@ The build fetches the wake-word and voice-activity models for the APK. The app d
 
 ## License details
 
-Sovervox itself is **GPL-3.0-only** — see [`LICENSE`](../LICENSE). `espeak-ng-data` phonetic tables extracted at build time are GPL-3.0; the `sherpa-onnx` Kotlin/JNI bindings are Apache-2.0.
+Sovervox itself is **GPL-3.0-only** — see [`LICENSE`](../LICENSE). Bundled notices are in [`app/src/main/assets/licenses/`](../app/src/main/assets/licenses/) and are included in the APK. The English wake-word model is published under [Apache-2.0](https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01); the [Silero VAD model](https://github.com/snakers4/silero-vad/blob/master/LICENSE) is MIT-licensed. The `espeak-ng-data` phonetic tables are GPL-3.0; the `sherpa-onnx` Kotlin/JNI bindings are Apache-2.0.

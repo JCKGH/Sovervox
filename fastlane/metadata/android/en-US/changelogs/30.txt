@@ -1,0 +1,4 @@
+- Restores an enabled wake listener after updates, reconnecting the assistant, or reopening the app.
+- Named lights, switches and thermostats can be controlled while locked. Security devices and indirect actions still require unlocking.
+- Unlocking alone does not run a pending action. Tap Continue to proceed.
+- Stops the previous voice reply before resuming so speech does not overlap or repeat.

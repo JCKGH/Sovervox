@@ -1,75 +1,45 @@
 Categories:
-  - System
   - Internet
+  - System
 License: GPL-3.0-only
 AuthorName: JCKGH
-WebSite: https://github.com/JCKGH/Sovervox
-SourceCode: https://github.com/JCKGH/Sovervox
-IssueTracker: https://github.com/JCKGH/Sovervox/issues
-Changelog: https://github.com/JCKGH/Sovervox/blob/main/CHANGELOG.md
-Donate: https://github.com/JCKGH/Sovervox
+SourceCode: https://github.com/JCKGH/Sovervox-Android
+IssueTracker: https://github.com/JCKGH/Sovervox-Android/issues
+Changelog: https://github.com/JCKGH/Sovervox-Android/releases
 
 AutoName: Sovervox
-Summary: On-device voice assistant with any OpenAI-compatible LLM
-Description: |-
-  Sovervox takes the Default Digital Assistant role on GrapheneOS and
-  de-Googled Android, but keeps the privacy-sensitive parts on the phone:
-  a local wake word, an optional local owner voiceprint, local speech to
-  text (Parakeet) and local neural text to speech (Kokoro/Kitten), all via
-  sherpa-onnx. With cloud speech turned off, audio never leaves the device.
-
-  The language model is whatever OpenAI-compatible endpoint you point it
-  at — a hosted service or your own vLLM/Ollama/llama.cpp/MLX over
-  Tailscale or LAN — with tool calling for contacts, calendars, reminders,
-  notes, Home Assistant, media, calls and SMS.
-
-  Screen text and screenshots are attached to a turn while unlocked and
-  never written to disk. Password managers, 2FA apps, private messengers,
-  banking and system Settings are denylisted and only share when the
-  request asks about the screen; apps that set FLAG_SECURE are reported as
-  hidden.
-
-  Mutating tools, calls and SMS are blocked while locked until you tap
-  Unlock & Continue, content from web, notifications and the screen is
-  treated as untrusted and needs a confirmation card before it can trigger
-  an action, and emergency numbers always go through ACTION_DIAL.
-
-  Secrets are encrypted with the hardware Android Keystore, networking is
-  HTTPS-only, no redirects are followed, and there is no Google Play
-  Services, Firebase, analytics or account.
 
 RepoType: git
-Repo: https://github.com/JCKGH/Sovervox
+Repo: https://github.com/JCKGH/Sovervox-Android.git
+Binaries: https://github.com/JCKGH/Sovervox-Android/releases/download/v%v/Sovervox-%v-arm64-v8a.apk
 
 Builds:
-  - versionName: 0.9.1
-    versionCode: 29
-    commit: v0.9.1
+  - versionName: 0.9.2
+    versionCode: 30
+    commit: v0.9.2
     subdir: app
     sudo:
       - apt-get update
       - apt-get install -y bzip2
     gradle:
       - yes
-    prebuild:
-      - ./tools/fetch_voice_assets.sh
-    scandelete:
-      - app/src/main/jniLibs
-
-# F-Droid verifies its own rebuild against this published APK, so a mismatch
-# fails the build instead of shipping something different from what we signed.
-Binaries: https://github.com/JCKGH/Sovervox/releases/download/v%v/Sovervox-%v-arm64-v8a.apk
+    prebuild: ../tools/fetch_voice_assets.sh
 
 AllowedAPKSigningKeys: 101dd0126afccee72eb1d2b173d511aa61e3b3c7a7e7e29c13b50011c1b7cca0
 
 MaintainerNotes: |-
-  sherpa-onnx JNI + onnxruntime .so files, the KWS/VAD models and espeak-ng-data
-  are not in git; tools/fetch_voice_assets.sh pulls them in prebuild from pinned
-  GitHub release URLs with SHA-256 checks, which is why jniLibs is scandeleted.
-  Only the arm64-v8a slice is used. Large speech models (Parakeet, Kokoro,
-  TitaNet) are runtime downloads, not bundled.
+  Draft, not submitted. The APK includes arm64 sherpa-onnx JNI and ONNX
+  Runtime, the English wake-word model, Silero VAD and English espeak data.
+  The larger transcription, synthesis and voiceprint models are optional
+  downloads. Store text and changelogs are in the upstream Fastlane tree.
+
+  The native libraries come from a hash-verified GitHub release. This is
+  not an approved F-Droid dependency source by itself. The scanner flags
+  both libraries and five compiled espeak data files in a populated tree.
+  Use a source build or an accepted dependency path and verify the rebuilt
+  APK before submitting. No scanner exclusions are requested.
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.9.1
-CurrentVersionCode: 29
+CurrentVersion: 0.9.2
+CurrentVersionCode: 30

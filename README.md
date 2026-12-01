@@ -25,7 +25,7 @@ If you self-host, you can connect to a model on your own server over Tailscale o
 - **Acts like a system assistant.** Corner swipe, long-press power, headset button, lock screen, or a hands-free wake phrase — over whatever you're doing, without switching apps.
 - **Voice input and spoken replies.** The wake word and optional voiceprint check run on the phone. Download the speech models for local transcription and spoken replies. If local transcription is off, unavailable or fails, the configured speech server can receive the recording.
 - **Screen context.** With screen access enabled, you can ask about the current app while the phone is unlocked. For sensitive apps such as password managers, Sovervox waits until you ask about the screen. Android blocks capture of secure windows.
-- **Lock-screen controls.** In [0.9.2 (unreleased)](CHANGELOG.md), you can turn off a named light or adjust a thermostat without unlocking. Calls, texts and protected home actions (locks, security alarms, scenes or scripts) wait for *Unlock & Continue*. Unlocking alone doesn't run them.
+- **Lock-screen controls.** You can turn off a named light or adjust a thermostat without unlocking. Calls, texts and protected home actions (locks, security alarms, scenes or scripts) wait for *Unlock & Continue*. Unlocking alone doesn't run them.
 - **Action confirmations.** Text from the web, a notification or the screen is treated as untrusted. If that content leads to a request to change something, you get an Approve/Cancel card showing the exact action.
 - **Runs your phone hands-free.** Calls, texts, notification replies, timers, alarms, media, weather, maps, contacts, calendar, reminders, notes, smart home, search.
 - **Camera.** Ask about what's in front of you — the camera opens inside the sheet and the photo is decoded straight into memory.
@@ -46,9 +46,9 @@ A hosted OpenAI-compatible API works too, including Venice. DAVx5, Proton and Et
 
 ## Install
 
-- **GitHub Releases** — download `Sovervox-<version>-arm64-v8a.apk`, check the published SHA-256, install. The signing certificate fingerprint is pinned in [`docs/verifying-releases.md`](docs/verifying-releases.md).
-- **Obtainium** — add this repository as an app source.
-- **F-Droid** — [build recipe](docs/fdroid/).
+- **[GitHub Releases](https://github.com/JCKGH/Sovervox-Android/releases/latest)** — download `Sovervox-<version>-arm64-v8a.apk`, check the published SHA-256, then install. The signing certificate fingerprint is in [`docs/verifying-releases.md`](docs/verifying-releases.md).
+- **Obtainium** — add `https://github.com/JCKGH/Sovervox-Android` as an app source.
+- **F-Droid** — not listed yet. The [draft build recipe](docs/fdroid/) is available for review.
 - Android 14+, `arm64-v8a`. Download the optional transcription and voice models in Settings.
 
 Then: set Sovervox as Default Digital Assistant, switch on **Use text from screen** and **Use screenshot** on that same settings page, add your endpoint, and download the on-device speech models.

@@ -1,6 +1,6 @@
 # Credits
 
-Sovervox is mostly other people's excellent work glued together.
+**Robot:** In November 2026, Sovervox adapted parts of Robot v1.4.2's [wake-phrase encoder](https://github.com/picocryptfan/robot-assistant/blob/bf6aad757b212d9935d593daf73a2385053f6b2f/robot/core/src/main/java/app/heyrobot/core/SentencePiece.kt), [recent-audio buffer](https://github.com/picocryptfan/robot-assistant/blob/bf6aad757b212d9935d593daf73a2385053f6b2f/robot/voice/src/main/java/app/heyrobot/voice/WakeWord.kt#L340-L372), [streaming speech callback](https://github.com/picocryptfan/robot-assistant/blob/bf6aad757b212d9935d593daf73a2385053f6b2f/robot/voice/src/main/java/app/heyrobot/voice/TtsCallback.java) and [Kokoro/Kitten voice configuration](https://github.com/picocryptfan/robot-assistant/blob/bf6aad757b212d9935d593daf73a2385053f6b2f/robot/voice/src/main/java/app/heyrobot/voice/SherpaTextToSpeech.kt#L397-L418). Robot was also a reference for the assistant popup and wake listener. Original code: Copyright (C) 2026 the Robot authors, [GPL-3.0-only](https://github.com/picocryptfan/robot-assistant/blob/bf6aad757b212d9935d593daf73a2385053f6b2f/LICENSE).
 
 **On-device inference:** [`sherpa-onnx`](https://github.com/k2-fsa/sherpa-onnx) and [ONNX Runtime](https://onnxruntime.ai/).
 
@@ -12,7 +12,7 @@ Sovervox is mostly other people's excellent work glued together.
 
 **Plumbing:** AndroidX, Jetpack Compose, CameraX, Media3, OkHttp, Kotlin and Coroutines.
 
-Model weights are fetched from their upstream releases at first run and are never redistributed in this repository.
+The build fetches the wake-word and voice-activity models for the APK. The app downloads the optional transcription, speech synthesis and voiceprint models separately. Each model keeps its upstream license.
 
 ## License details
 

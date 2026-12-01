@@ -4,34 +4,32 @@
 
 **A private voice assistant for GrapheneOS — built for the stack you already self-host.**
 
-Sovervox takes the Default Digital Assistant role on a de-Googled phone and gives you the assistant Google never will: one that listens for you locally, looks at your screen only when it should, and talks to *your* Nextcloud, *your* Home Assistant, *your* Joplin, and *your* model on *your* server.
+Set Sovervox as the Default Digital Assistant on a de-Googled phone to start a timer, check your calendar or turn off a light in Home Assistant without switching apps.
 
-No Google Play Services, no Firebase, no analytics, no account, and no server in the middle that belongs to this project.
+Sovervox doesn't require Google Play services or a Sovervox account. The app doesn't use Firebase or include analytics.
 
-Designed for GrapheneOS first. It runs on any Android 14+ phone, de-Googled or not.
+Designed for GrapheneOS first. It also runs on other arm64 phones with Android 14 or later.
 
 ---
 
 ## Why it exists
 
-GrapheneOS closes the door on Google, and the assistant layer is usually the last thing people hand back. The alternatives want your microphone recorded by a vendor, want your whole screen uploaded, or want an account before they will talk to you.
+Wake-word detection and the optional voiceprint check run on your phone. When a request needs a language model, it goes to the OpenAI-compatible server you choose.
 
-Sovervox fills that gap from the other direction. The privacy-sensitive half — wake word, voice identity, speech recognition, speech synthesis — runs on the phone. The thinking half runs wherever you point it.
+If you self-host, you can connect to a model on your own server over Tailscale or your LAN. Sovervox works with the calendars and contacts you already sync, encrypted notes in Joplin, devices in Home Assistant, search through SearXNG, and playback through Jellyfin and AntennaPod. Each integration is optional.
 
-**If you self-host, that is the whole point.** Your assistant belongs on your homelab, not on someone's rented compute. Aim Sovervox at a model on your own box over Tailscale or LAN and it turns into a plain-language front end for the services you already run: calendars and tasks over CalDAV and `VTODO`, contacts over CardDAV, notes through Joplin with E2EE intact, devices through Home Assistant, search through SearXNG, playback through Jellyfin and AntennaPod. Nothing here requires Nextcloud, Joplin or Home Assistant — but if you run them, Sovervox is built for you.
-
-<p align="center"><img src="docs/screenshots/01-app.png" width="300" alt="Sovervox"><img src="docs/screenshots/02-overlay.png" width="300" alt="Assistant sheet open over an app"></p>
+<p align="center"><img src="docs/screenshots/01-app.png" width="300" alt="Sovervox"><img src="docs/screenshots/02-overlay.png" width="300" alt="Assistant popup on a plain background, with a sample conversation about cooking pasta"></p>
 
 ## What it does
 
 - **Acts like a system assistant.** Corner swipe, long-press power, headset button, lock screen, or a hands-free wake phrase — over whatever you're doing, without switching apps.
-- **Keeps your voice local.** On-device wake word with an optional local voiceprint so other voices don't trigger it, on-device speech-to-text and text-to-speech. Audio only leaves the phone if you turn cloud speech on.
-- **Reads the screen without being nosy.** While unlocked it knows what's on screen. Password managers, 2FA apps, private messengers and banking apps stay off the wire unless you ask about what's on screen.
-- **Respects the lock screen.** You can turn off a named light or adjust a thermostat without unlocking. Calls, texts and protected home actions (locks, security alarms, scenes or scripts) wait for *Unlock & Continue*. Unlocking alone doesn't run them.
-- **Distrusts what it reads.** Text from the web, a notification or the screen is treated as untrusted; if it tries to trigger something, you get an Approve/Cancel card with the exact payload.
+- **Voice input and spoken replies.** The wake word and optional voiceprint check run on the phone. Download the speech models for local transcription and spoken replies. If local transcription is off, unavailable or fails, the configured speech server can receive the recording.
+- **Screen context.** With screen access enabled, you can ask about the current app while the phone is unlocked. For sensitive apps such as password managers, Sovervox waits until you ask about the screen. Android blocks capture of secure windows.
+- **Lock-screen controls.** In [0.9.2 (unreleased)](CHANGELOG.md), you can turn off a named light or adjust a thermostat without unlocking. Calls, texts and protected home actions (locks, security alarms, scenes or scripts) wait for *Unlock & Continue*. Unlocking alone doesn't run them.
+- **Action confirmations.** Text from the web, a notification or the screen is treated as untrusted. If that content leads to a request to change something, you get an Approve/Cancel card showing the exact action.
 - **Runs your phone hands-free.** Calls, texts, notification replies, timers, alarms, media, weather, maps, contacts, calendar, reminders, notes, smart home, search.
-- **Shows you things.** Ask about what's in front of you — the camera opens inside the sheet and the photo is decoded straight into memory.
-- **Leaves nothing behind.** Screen text and screenshots live in RAM for one turn only; keys and notes are encrypted with the hardware Keystore; backups are off.
+- **Camera.** Ask about what's in front of you — the camera opens inside the sheet and the photo is decoded straight into memory.
+- **Local storage.** Screen text and screenshots are kept in memory; keys and private notes are encrypted with Android Keystore. App backups are off.
 
 ## Works with your stack
 
@@ -39,8 +37,8 @@ Sovervox fills that gap from the other direction. The privacy-sensitive half —
 |---|---|
 | Nextcloud (CalDAV/CardDAV, Tasks) | Read, create, move and complete events and reminders; resolve contacts |
 | Joplin Server (or Nextcloud Notes) | Read and write notes with E2EE left switched on; encrypted local notes too |
-| Home Assistant | Find devices and control named lights, ordinary switches, thermostats, fans and humidifiers while locked. [Lock-screen rules](docs/security.md#lock-screen) |
-| vLLM, Ollama, llama.cpp, LiteLLM, MLX | Use it as the brain, over Tailscale or LAN |
+| Home Assistant | Find devices and control named lights, ordinary switches, thermostats, fans and humidifiers. [Lock-screen controls in 0.9.2](docs/security.md#lock-screen) |
+| vLLM, Ollama, llama.cpp, LiteLLM, MLX | Connect to your model over HTTPS on your LAN or through Tailscale |
 | SearXNG | Search through it instead of a provider's built-in search |
 | AntennaPod, Jellyfin/Finamp, VLC, Musicolet | Drive playback and match podcast subscriptions |
 
@@ -50,18 +48,18 @@ A hosted OpenAI-compatible API works too, including Venice. DAVx5, Proton and Et
 
 - **GitHub Releases** — download `Sovervox-<version>-arm64-v8a.apk`, check the published SHA-256, install. The signing certificate fingerprint is pinned in [`docs/verifying-releases.md`](docs/verifying-releases.md).
 - **Obtainium** — add this repository as an app source.
-- **F-Droid** — submission in progress ([recipe](docs/fdroid/)).
-- Android 14+, `arm64-v8a`. No speech models are bundled; download them in Settings.
+- **F-Droid** — [build recipe](docs/fdroid/).
+- Android 14+, `arm64-v8a`. Download the optional transcription and voice models in Settings.
 
 Then: set Sovervox as Default Digital Assistant, switch on **Use text from screen** and **Use screenshot** on that same settings page, add your endpoint, and download the on-device speech models.
 
 ## Privacy
 
-There is no server run by this project. Each turn goes from your phone to the endpoint you chose, carrying only what that turn needs; everything else stays local. What goes where, per data type — including what "local" does *not* cover — is in [`docs/privacy.md`](docs/privacy.md).
+There is no server run by this project. Your model server receives the prompt and any context included in the request. See [`docs/privacy.md`](docs/privacy.md) for what is shared with speech, weather and other services.
 
 ## Status
 
-Pre-1.0 and developed in the open. Rough edges exist and config can change between releases; `versionCode` only ever increases. Only the newest release is supported.
+Pre-1.0. Rough edges exist and config can change between releases; `versionCode` only ever increases. Only the newest release is supported.
 
 ## More
 

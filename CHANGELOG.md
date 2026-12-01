@@ -2,6 +2,14 @@
 
 All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versionCode` increases monotonically.
 
+## 0.9.3 — 2026-12-01
+
+### Fixed
+- The wake listener no longer takes the microphone back from an app that just started recording. It stays deaf while another recorder (for example the FUTO keyboard's voice typing) is capturing, so dictation is no longer cut off after a few words, and resumes as soon as that app finishes.
+
+### Added
+- Screen reading can be switched off completely under Settings → Privacy: no screen text or screenshots are captured or sent until it is switched back on. The redundant "screen reading is on" status line is gone; only a real GrapheneOS capture blocker is still reported.
+
 ## 0.9.2 — 2026-11-30
 
 ### Fixed

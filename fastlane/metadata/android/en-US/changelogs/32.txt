@@ -1,0 +1,3 @@
+- Wake listening no longer cuts off dictation: while another app is recording, the mic stays with that app.
+- Screen reading can be switched off entirely under Settings → Privacy.
+- The duplicate "screen reading is on" line on the settings page is gone.

@@ -735,17 +735,8 @@ private fun SettingsScreen(
                 Text("Battery / App Info")
             }
         }
-        Text(
-            when {
-                assistTextOn && assistShotOn -> "Screen reading: text + screenshot ON"
-                !assistTextOn && !assistShotOn -> "Screen reading: OFF (enable in Default Digital Assistant settings)"
-                !assistTextOn -> "Screen reading: text OFF (enable 'Use text from screen')"
-                else -> "Screen reading: screenshot OFF (enable 'Use screenshot')"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (assistTextOn && assistShotOn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        // No "screen reading: ON" line here — the Screen reading toggle below states it. Only surface the
+        // GrapheneOS Secure switches when a real capture blocker exists, since the toggle cannot fix those.
         if (!assistTextOn || !assistShotOn) {
             InlineTestBanner(
                 text = "Tap 'Set Default Asst' above and turn on 'Use text from screen' and 'Use screenshot' for Sovervox so it can see your screen when unlocked.",
@@ -985,6 +976,12 @@ private fun SettingsScreen(
 
         HorizontalDivider()
         Text("Privacy, Security & Owner Voiceprint", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        ToggleRow("Screen reading (share screen text & screenshots)", cfg.screenReadingEnabled) {
+            cfg = cfg.copy(screenReadingEnabled = it)
+            ConfigStore.save(ctx, cfg)
+            SovervoxApp.instance.controller.clearScreenContext()
+            SovervoxApp.instance.controller.refreshScreenAccessState()
+        }
         ToggleRow("Allow adding calendar/reminders while phone is locked", cfg.allowWritesWhenLocked) {
             cfg = cfg.copy(allowWritesWhenLocked = it)
             ConfigStore.save(ctx, cfg)

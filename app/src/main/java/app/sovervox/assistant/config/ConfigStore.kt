@@ -132,6 +132,8 @@ data class SovervoxConfig(
     val followUpConversationMode: Boolean = false,
     val voiceConfirmationEnabled: Boolean = true,
     val speakerVerificationEnabled: Boolean = false,
+    /** Master switch for AssistStructure text + screenshots; off means the screen is never captured. */
+    val screenReadingEnabled: Boolean = true,
     val allowWritesWhenLocked: Boolean = false,
     val weatherFahrenheit: Boolean = true,
     val keepChatHistory: Boolean = false,
@@ -203,6 +205,7 @@ object ConfigStore {
                 followUpConversationMode = j.optBoolean("followUpConversationMode", false),
                 voiceConfirmationEnabled = j.optBoolean("voiceConfirmationEnabled", true),
                 speakerVerificationEnabled = j.optBoolean("speakerVerificationEnabled", false),
+                screenReadingEnabled = j.optBoolean("screenReadingEnabled", true),
                 allowWritesWhenLocked = j.optBoolean("allowWritesWhenLocked", false),
                 weatherFahrenheit = j.optBoolean("weatherFahrenheit", true),
                 keepChatHistory = j.optBoolean("keepChatHistory", false),
@@ -259,6 +262,7 @@ object ConfigStore {
             put("followUpConversationMode", cfg.followUpConversationMode)
             put("voiceConfirmationEnabled", cfg.voiceConfirmationEnabled)
             put("speakerVerificationEnabled", cfg.speakerVerificationEnabled)
+            put("screenReadingEnabled", cfg.screenReadingEnabled)
             put("allowWritesWhenLocked", cfg.allowWritesWhenLocked)
             put("weatherFahrenheit", cfg.weatherFahrenheit)
             put("keepChatHistory", cfg.keepChatHistory)

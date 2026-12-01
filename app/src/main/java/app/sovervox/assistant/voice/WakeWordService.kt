@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.IBinder
@@ -61,6 +62,9 @@ class WakeWordService : Service() {
         private const val HANGOVER_SAMPLES = SAMPLE_RATE * 3 / 2 // 1.5 second hangover after speech
         // Time for the panel to actually come up before the assist window is attached
         private const val WAKE_DISPLAY_SETTLE_MS = 220L
+        // How often the loop re-checks whether another app is capturing; short enough to notice the
+        // other app finishing, long enough to keep the AudioService query off the audio thread.
+        private const val OTHER_CLIENT_POLL_MS = 250L
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -324,6 +328,25 @@ class WakeWordService : Service() {
             var lastTriggerMs = 0L
             var preferMic = false
 
+            // Another app capturing (keyboard dictation, recorder, call app) silences us. Restarting our
+            // recorder re-arbitrates audio policy and silences *that* app instead, so a keyboard voice
+            // input dies after a second or two. Only recover when nobody else is capturing.
+            var otherRecCheckedMs = 0L
+            var otherRecActive = false
+            fun otherAppRecording(ownSessionId: Int): Boolean {
+                val now = SystemClock.elapsedRealtime()
+                if (now - otherRecCheckedMs < OTHER_CLIENT_POLL_MS) return otherRecActive
+                otherRecCheckedMs = now
+                otherRecActive = runCatching {
+                    val am = getSystemService(AudioManager::class.java) ?: return@runCatching false
+                    MicSilenceRecovery.otherClientRecording(
+                        am.activeRecordingConfigurations.map { it.clientAudioSessionId },
+                        ownSessionId,
+                    )
+                }.getOrDefault(false)
+                return otherRecActive
+            }
+
             while (!stopFlag) {
                 if (handoff.pending) {
                     // Watchdog: if whatever paused the listener already finished and forgot to
@@ -400,6 +423,7 @@ class WakeWordService : Service() {
                     _lastError.value = null
                     _statusDetail.value = "Listening for \"$phrase\""
                     var silencedLogged = false
+                    var silencedShared = false
                     var silencedSinceMs = 0L
                     var silencedEscalations = 0
                     var zeroSinceMs = 0L
@@ -442,16 +466,36 @@ class WakeWordService : Service() {
                         val silenced = runCatching { recorder.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
                         val nowSilence = System.currentTimeMillis()
                         if (silenced) {
+                            val sharedWith = otherAppRecording(recorder.audioSessionId)
                             if (!silencedLogged) {
                                 silencedLogged = true
+                                silencedShared = sharedWith
                                 silencedSinceMs = nowSilence
-                                _statusDetail.value = "Mic silenced by Android — auto-recovering…"
+                                _statusDetail.value = if (sharedWith) {
+                                    "Mic in use by another app — wake paused"
+                                } else {
+                                    "Mic silenced by Android — auto-recovering…"
+                                }
                                 android.util.Log.w(
                                     "SovervoxWake",
-                                    "AudioRecord silenced by Android (source=${sourceLabel(usedSource)} interactive=${isInteractive()} keyguard=${isKeyguardLocked()})",
+                                    "AudioRecord silenced by Android (source=${sourceLabel(usedSource)} shared=$sharedWith interactive=${isInteractive()} keyguard=${isKeyguardLocked()})",
                                 )
                             } else {
-                                when (MicSilenceRecovery.decide(nowSilence - silencedSinceMs, silencedEscalations)) {
+                                if (sharedWith && !silencedShared) {
+                                    // Explaining the silencing with someone else's capture means the ladder
+                                    // state from the previous arbitration no longer applies: start over so
+                                    // we don't rebuild (and steal) right after it finishes.
+                                    silencedShared = true
+                                    silencedEscalations = 0
+                                    _statusDetail.value = "Mic in use by another app — wake paused"
+                                    android.util.Log.i("SovervoxWake", "Another app is capturing — holding the listener deaf until it finishes")
+                                } else if (!sharedWith && silencedShared) {
+                                    silencedShared = false
+                                    silencedSinceMs = nowSilence
+                                    _statusDetail.value = "Mic silenced by Android — auto-recovering…"
+                                    android.util.Log.i("SovervoxWake", "Other capture finished — resuming silence recovery")
+                                }
+                                when (MicSilenceRecovery.decide(nowSilence - silencedSinceMs, silencedEscalations, sharedWith)) {
                                     MicSilenceRecovery.Action.WAIT -> Unit
                                     MicSilenceRecovery.Action.SOFT_RESTART -> {
                                         silencedSinceMs = nowSilence
@@ -484,6 +528,7 @@ class WakeWordService : Service() {
                             }
                         } else if (silencedLogged) {
                             silencedLogged = false
+                            silencedShared = false
                             silencedSinceMs = 0L
                             silencedEscalations = 0
                             _statusDetail.value = "Listening for \"$phrase\""
@@ -504,7 +549,9 @@ class WakeWordService : Service() {
                         val nowZero = System.currentTimeMillis()
                         if (rms == 0f) {
                             if (zeroSinceMs == 0L) zeroSinceMs = nowZero
-                            else if (nowZero - zeroSinceMs > 3_000L && nowZero - lastZeroRestartMs > 5_000L) {
+                            // While another app is capturing, a zero stream is expected: a restart here
+                            // would take the mic back off that app mid-sentence.
+                            else if (nowZero - zeroSinceMs > 3_000L && nowZero - lastZeroRestartMs > 5_000L && !otherAppRecording(recorder.audioSessionId)) {
                                 lastZeroRestartMs = nowZero
                                 zeroSinceMs = 0L
                                 android.util.Log.w("SovervoxWake", "Mic stream delivering pure digital silence — restarting recorder")
@@ -804,7 +851,26 @@ internal object MicSilenceRecovery {
 
     enum class Action { WAIT, SOFT_RESTART, REBUILD_WITH_OTHER_SOURCE }
 
-    fun decide(silencedForMs: Long, completedSoftRestarts: Int): Action = when {
+    /**
+     * True when a capture other than ours is active, so restarting ours would silence their app.
+     *
+     * Identity (UID/package) is hidden from the public [AudioRecordingConfiguration] API, so match
+     * our own recording by its audio session id instead; when every entry is anonymized the capture
+     * count is the only signal left.
+     */
+    fun otherClientRecording(activeSessions: List<Int>, ownSession: Int): Boolean {
+        if (activeSessions.isEmpty()) return false
+        if (ownSession > 0) {
+            val others = activeSessions.filter { it != ownSession && it != AudioManager.AUDIO_SESSION_ID_GENERATE }
+            if (others.isNotEmpty()) return true
+            if (activeSessions.any { it == ownSession }) return false
+        }
+        return activeSessions.size > 1
+    }
+
+    fun decide(silencedForMs: Long, completedSoftRestarts: Int, otherClientRecording: Boolean = false): Action = when {
+        // Someone else is speaking into another app (keyboard dictation, recorder): stay out of the way.
+        otherClientRecording -> Action.WAIT
         silencedForMs < GRACE_MS -> Action.WAIT
         completedSoftRestarts < MAX_SOFT_RESTARTS -> Action.SOFT_RESTART
         else -> Action.REBUILD_WITH_OTHER_SOURCE

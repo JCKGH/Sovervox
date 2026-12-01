@@ -225,13 +225,15 @@ class SovervoxSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwn
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         val preservePhoto = args?.getBoolean("sovervox_preserve_photo", false) ?: false
-        if (!preservePhoto) {
-            controller.clearScreenContext()
+        // Refresh the setting first: if screen reading was switched off, drop the previous context
+        // instead of letting a stale snapshot ride along with the next turn.
+        controller.refreshScreenAccessState()
+        if (!preservePhoto || !controller.screenReadingOn()) {
+            controller.clearScreenContext(keepAttachedPhoto = preservePhoto)
             controller.markAwaitingScreenCapture()
         }
         // Both assistant screen-reading switches default to OFF on GrapheneOS; surface that here so
         // the popup can explain and link to the settings instead of silently failing to see anything.
-        controller.refreshScreenAccessState()
         controller.refreshVoiceOutputState()
         val autoListen = args?.getBoolean("sovervox_auto_listen", true) ?: true
         if (autoListen && controller.speech.hasRecordPermission()) {

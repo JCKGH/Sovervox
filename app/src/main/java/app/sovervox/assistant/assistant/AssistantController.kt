@@ -128,6 +128,8 @@ data class AssistantUiState(
     /** Android's assistant screen-reading switches are off, so only voice/typed input is possible. */
     val screenAccessOff: Boolean = false,
     val screenAccessDetail: String? = null,
+    /** User turned screen reading off in Settings: Android may still deliver captures, we ignore them. */
+    val screenReadingOff: Boolean = false,
 )
 
 /**
@@ -365,6 +367,11 @@ class AssistantController(
      * which silently stops onHandleAssist/onHandleScreenshot from ever firing.
      */
     fun refreshScreenAccessState() {
+        screenReadingAllowed = ConfigStore.load(appContext).screenReadingEnabled
+        if (!screenReadingAllowed) {
+            _state.update { it.copy(screenAccessOff = false, screenAccessDetail = null, screenReadingOff = true) }
+            return
+        }
         val textOn = runCatching {
             android.provider.Settings.Secure.getInt(appContext.contentResolver, "assist_structure_enabled", 0) == 1
         }.getOrDefault(false)
@@ -381,7 +388,7 @@ class AssistantController(
         if (app.sovervox.assistant.BuildConfig.DEBUG) {
             android.util.Log.d("SovervoxScreen", "assist_structure_enabled=$textOn assist_screenshot_enabled=$shotOn")
         }
-        _state.update { it.copy(screenAccessOff = off, screenAccessDetail = detail) }
+        _state.update { it.copy(screenAccessOff = off, screenAccessDetail = detail, screenReadingOff = false) }
     }
 
     fun openScreenAccessSettings() {
@@ -437,17 +444,27 @@ class AssistantController(
     private var screenSnapshot = ScreenContextSnapshot()
     @Volatile
     private var awaitingScreenCaptureSinceMs: Long = 0L
+    /** Mirrors [SovervoxConfig.screenReadingEnabled]; refreshed on every session show and settings change. */
+    @Volatile
+    private var screenReadingAllowed: Boolean = true
     private var activeJob: Job? = null
     private var pendingGate: CompletableDeferred<Boolean>? = null
 
     fun markAwaitingScreenCapture() {
+        if (!screenReadingAllowed) return
         awaitingScreenCaptureSinceMs = System.currentTimeMillis()
     }
 
     /** Package currently captured as screen context, if any (used to ignore our own overlay callbacks). */
     fun screenPackageOrNull(): String? = screenSnapshot.packageName
 
+    fun screenReadingOn(): Boolean = screenReadingAllowed
+
     fun setScreenText(text: String?, pkg: String?, secureWindow: Boolean = false) {
+        if (!screenReadingAllowed) {
+            awaitingScreenCaptureSinceMs = 0L
+            return
+        }
         if (isDeviceLocked()) return
         // Never overwrite an explicitly attached camera/gallery photo with background screen text!
         if (screenSnapshot.isCameraPhoto) return
@@ -481,6 +498,7 @@ class AssistantController(
 
     fun setScreenshot(bmp: Bitmap?) {
         awaitingScreenCaptureSinceMs = 0L
+        if (!screenReadingAllowed) return
         if (isDeviceLocked()) return
         // Never overwrite an explicitly attached camera/gallery photo with an assist screenshot!
         if (screenSnapshot.isCameraPhoto) return
@@ -720,6 +738,14 @@ class AssistantController(
         }
 
         if (!lockedNow && !screenSnapshot.hasAny && asksAboutScreen(userText)) {
+            if (!screenReadingAllowed) {
+                val msg = "Screen reading is turned off in Settings, so I can't see this screen. Turn it back on under Privacy, Security & Owner Voiceprint to let me read what's on screen."
+                appendItem(ChatRole.USER, userText, locked = lockedNow)
+                appendItem(ChatRole.ASSISTANT, msg, locked = lockedNow)
+                _state.update { it.copy(busy = false, statusLine = null) }
+                speakIfAllowed(cfg, apiKey, msg, followUpEligible = false)
+                return
+            }
             if (screenSnapshot.isSecureWindow) {
                 val msg = "The current app marks its window secure (FLAG_SECURE), so Android blocks screen reading and screenshots on this screen."
                 appendItem(ChatRole.USER, userText, locked = lockedNow)
@@ -760,7 +786,7 @@ class AssistantController(
         // Screen context is automatic while unlocked: attached whenever it is available, and also for a
         // denylisted (protected) app when the user explicitly asks about the screen.
         val sensitivePkg = SecurityPolicy.isSensitiveScreenPackage(screenSnapshot.packageName) && !screenSnapshot.isCameraPhoto
-        val wantsScreen = !lockedNow && screenSnapshot.hasAny && (!sensitivePkg || asksAboutScreen(userText))
+        val wantsScreen = !lockedNow && screenReadingAllowed && screenSnapshot.hasAny && (!sensitivePkg || asksAboutScreen(userText))
         if (wantsScreen && !screenSnapshot.isCameraPhoto) {
             markSessionTainted(lockedNow)
         }

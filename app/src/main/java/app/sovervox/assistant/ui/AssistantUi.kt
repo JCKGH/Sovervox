@@ -522,6 +522,25 @@ fun AssistantChatPane(
             }
         }
 
+        // The user switched screen reading off in Settings: captures may still arrive, but nothing is used.
+        if (ui.screenReadingOff && !ui.isDeviceLocked) {
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.ScreenshotMonitor,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Screen reading off in Settings — ask by voice or typing",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         // Screen context is fully automatic (attached whenever available and the app isn't denylisted),
         // so the only status worth surfacing is when a protected app is being withheld — and for a
         // FLAG_SECURE window nothing is capturable at all, so the wording must say that instead.

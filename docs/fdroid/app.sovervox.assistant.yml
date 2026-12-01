@@ -16,7 +16,7 @@ Binaries: https://github.com/JCKGH/Sovervox/releases/download/v%v/Sovervox-%v-ar
 Builds:
   - versionName: 0.9.3
     versionCode: 32
-    commit: 56e68b67d952918b1afadb176235e178fd2b07b4
+    commit: df110733de22a508c62ccecc60f30e45ed441565
     subdir: app
     output: build/outputs/apk/release/app-release-unsigned.apk
     sudo:

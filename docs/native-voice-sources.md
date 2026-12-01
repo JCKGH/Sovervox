@@ -12,6 +12,8 @@ The Android app source is tagged [`v0.9.2`](https://github.com/JCKGH/Sovervox-An
 
 ## Rebuilding the English phonetic data
 
+`tools/build_espeak_data.sh` automates the following. Pass `--download` to fetch and hash-check the source archive yourself, or `--source DIR` to build from an existing checkout — which is what the F-Droid recipe does with the same revision as a `srclib`. The script verifies all 13 outputs against the hashes in `tools/fetch_voice_assets.sh` and fails on any difference.
+
 The APK contains five compiled eSpeak NG files (`en_dict`, `intonations`, `phondata`, `phonindex`, `phontab`) and eight `lang/gmw/en*` voice definitions. The original data archive does not record its source revision. All 13 packaged files can be reproduced byte for byte from the same [editable source archive](https://github.com/csukuangfj/espeak-ng/archive/ed530aa113046142eb5115cf2fc9157854d0ffe1.zip) used for the native voice engine. The source ZIP's SHA-256 is `e4e262cbe34f7fe21f91f1ba3397f2728e1f30eafbae7853f2b753a9ed13f0dd`.
 
 On a Linux host with CMake, Make and a C/C++ compiler, extract the verified ZIP into an empty directory, then run:

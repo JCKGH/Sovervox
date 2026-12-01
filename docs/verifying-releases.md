@@ -34,7 +34,7 @@ sha256sum Sovervox-x.y.z-arm64-v8a.apk
 
 ## 3. F-Droid
 
-Sovervox is not listed on F-Droid. The [draft recipe](fdroid/) requests a reproducible build using the same signing certificate as the GitHub release. That comparison has to pass before that distribution path is available.
+Sovervox is not installable from F-Droid yet. A recipe is submitted to `fdroiddata` requesting a source build on their toolchain, signed with the same certificate as the release. See [F-Droid packaging](fdroid/) for the scan and build status.
 
 ## Release key custody
 

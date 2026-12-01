@@ -16,7 +16,7 @@ Binaries: https://github.com/JCKGH/Sovervox-Android/releases/download/v%v/Soverv
 Builds:
   - versionName: 0.9.2
     versionCode: 30
-    commit: v0.9.2
+    commit: e3c5790e0221325b4ee5cedcc856a1efa112b7e7
     subdir: app
     sudo:
       - apt-get update

@@ -3,43 +3,59 @@ Categories:
   - System
 License: GPL-3.0-only
 AuthorName: JCKGH
-SourceCode: https://github.com/JCKGH/Sovervox-Android
-IssueTracker: https://github.com/JCKGH/Sovervox-Android/issues
-Changelog: https://github.com/JCKGH/Sovervox-Android/releases
+SourceCode: https://github.com/JCKGH/Sovervox
+IssueTracker: https://github.com/JCKGH/Sovervox/issues
+Changelog: https://github.com/JCKGH/Sovervox/releases
 
 AutoName: Sovervox
 
 RepoType: git
-Repo: https://github.com/JCKGH/Sovervox-Android.git
-Binaries: https://github.com/JCKGH/Sovervox-Android/releases/download/v%v/Sovervox-%v-arm64-v8a.apk
+Repo: https://github.com/JCKGH/Sovervox.git
+Binaries: https://github.com/JCKGH/Sovervox/releases/download/v%v/Sovervox-%v-arm64-v8a.apk
 
 Builds:
-  - versionName: 0.9.2
-    versionCode: 30
-    commit: e3c5790e0221325b4ee5cedcc856a1efa112b7e7
+  - versionName: 0.9.3
+    versionCode: 32
+    commit: 56e68b67d952918b1afadb176235e178fd2b07b4
     subdir: app
+    output: build/outputs/apk/release/app-release-unsigned.apk
     sudo:
       - apt-get update
-      - apt-get install -y bzip2
-    gradle:
-      - yes
-    prebuild: ../tools/fetch_voice_assets.sh
+      - apt-get install -y bzip2 cmake build-essential
+    srclibs:
+      - espeak-ng@ed530aa113046142eb5115cf2fc9157854d0ffe1
+    prebuild:
+      - SKIP_ESPEAK=1 ../tools/fetch_voice_assets.sh
+    build:
+      - ../tools/build_espeak_data.sh --source $$espeak-ng$$
+      - ./gradlew assembleRelease
+    scanignore:
+      - app/src/main/jniLibs/arm64-v8a/libonnxruntime.so
+      - app/src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so
 
 AllowedAPKSigningKeys: 101dd0126afccee72eb1d2b173d511aa61e3b3c7a7e7e29c13b50011c1b7cca0
 
 MaintainerNotes: |-
-  Draft, not submitted. The APK includes arm64 sherpa-onnx JNI and ONNX
-  Runtime, the English wake-word model, Silero VAD and English espeak data.
-  The larger transcription, synthesis and voiceprint models are optional
-  downloads. Store text and changelogs are in the upstream Fastlane tree.
+  The APK ships arm64 sherpa-onnx JNI and ONNX Runtime plus the English
+  wake-word model, Silero VAD and English eSpeak data. Transcription,
+  synthesis and voiceprint models are optional downloads, not in the APK.
+  Store text and changelogs are in the upstream Fastlane tree.
 
-  The native libraries come from a hash-verified GitHub release. This is
-  not an approved F-Droid dependency source by itself. The scanner flags
-  both libraries and five compiled espeak data files in a populated tree.
-  Use a source build or an accepted dependency path and verify the rebuilt
-  APK before submitting. No scanner exclusions are requested.
+  eSpeak data: the 13 English files (`en_dict`, `intonations`, `phondata`,
+  `phonindex`, `phontab` and the eight `lang/gmw/en*` voices) are compiled
+  from the pinned eSpeak NG source in `srclibs` during prebuild, not
+  downloaded. The script aborts unless every output matches the upstream
+  SHA-256, so a divergence between source revision and data fails loudly.
+
+  Native libraries: `libsherpa-onnx-jni.so` and `libonnxruntime.so` come from
+  the hash-verified sherpa-onnx v1.13.8 Android archive that
+  `tools/fetch_voice_assets.sh` downloads (SHA-256 checked there). Both are
+  Apache-2.0. Sources, exact commits and the upstream build recipe, including
+  the two CMake edits ONNX Runtime needs, are in docs/native-voice-sources.md.
+  They are the only two `scanignore` entries; the scanner reports nothing
+  else once eSpeak is built in prebuild.
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.9.2
-CurrentVersionCode: 30
+CurrentVersion: 0.9.3
+CurrentVersionCode: 32

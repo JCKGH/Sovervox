@@ -2,6 +2,9 @@
 # Downloads and SHA-256-verifies sherpa-onnx native libs (arm64-v8a),
 # open-vocabulary wake-word KWS model, Silero VAD, and English espeak-ng-data.
 # Run once before building the APK (outputs are git-ignored so the repo stays lean).
+#
+# SKIP_ESPEAK=1 skips step 4; tools/build_espeak_data.sh then builds the same 13 files from
+# editable eSpeak NG source (the route the F-Droid recipe takes).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,11 +49,21 @@ LIST
 curl -sSfL -o "$TMP/vad/silero_vad.onnx" "$REL/asr-models/silero_vad.onnx"
 check "$TMP/vad/silero_vad.onnx" 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6
 
+mkdir -p "$MAIN/jniLibs/arm64-v8a" "$MAIN/assets/kws" "$MAIN/assets/vad" "$MAIN/assets/espeak-ng-data"
+cp -f "$TMP"/jni/jniLibs/arm64-v8a/*.so "$MAIN/jniLibs/arm64-v8a/"
+for p in encoder decoder joiner; do
+  cp -f "$TMP/kws/$M/$p-epoch-12-avg-2-chunk-16-left-64.onnx" "$MAIN/assets/kws/"
+done
+cp -f "$TMP/kws/$M/tokens.txt" "$TMP/kws/$M/bpe.model" "$MAIN/assets/kws/"
+printf '\n' > "$MAIN/assets/kws/keywords.txt"
+cp -f "$TMP/vad/silero_vad.onnx" "$MAIN/assets/vad/"
+
 # 4. espeak-ng-data English subset (needed by on-device Kokoro / Kitten TTS)
-curl -sSfL -o "$TMP/espeak/e.tar.bz2" "$REL/tts-models/espeak-ng-data.tar.bz2"
-check "$TMP/espeak/e.tar.bz2" 4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533
-tar xjf "$TMP/espeak/e.tar.bz2" -C "$TMP/espeak"
-ESPEAK_FILES=$(cat <<'LIST'
+if [ "${SKIP_ESPEAK:-0}" != "1" ]; then
+  curl -sSfL -o "$TMP/espeak/e.tar.bz2" "$REL/tts-models/espeak-ng-data.tar.bz2"
+  check "$TMP/espeak/e.tar.bz2" 4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533
+  tar xjf "$TMP/espeak/e.tar.bz2" -C "$TMP/espeak"
+  ESPEAK_FILES=$(cat <<'LIST'
 phontab 886f3fa402cb0ba73d483aa8ad000af47a6b7cc06293c75a97913fba68a530f6
 phonindex 3ca7b8fa3b42624e4b0f152707e7a39245fce569aa99ea47c055d9e622fcf0c4
 phondata 4e0288957874029a8c3c9f41a8f517ad4bf18127046decbdd4b9d1d6807ce3a3
@@ -66,20 +79,12 @@ lang/gmw/en-GB-x-gbcwmd 927a5ab891c65b30b4426b151d1623a01024f6b773a38497ba1c90cd
 lang/gmw/en-GB-x-rp d0625af7f58561b1b8cf96fd7f93eee6553bcb3eadb9020ae0757bf96e5115e5
 LIST
 )
-while read -r f sha; do check "$TMP/espeak/espeak-ng-data/$f" "$sha"; done <<<"$ESPEAK_FILES"
+  while read -r f sha; do check "$TMP/espeak/espeak-ng-data/$f" "$sha"; done <<<"$ESPEAK_FILES"
+  rm -rf "$MAIN/assets/espeak-ng-data"
+  while read -r f sha; do
+    mkdir -p "$(dirname "$MAIN/assets/espeak-ng-data/$f")"
+    cp -f "$TMP/espeak/espeak-ng-data/$f" "$MAIN/assets/espeak-ng-data/$f"
+  done <<<"$ESPEAK_FILES"
+fi
 
-mkdir -p "$MAIN/jniLibs/arm64-v8a" "$MAIN/assets/kws" "$MAIN/assets/vad" "$MAIN/assets/espeak-ng-data"
-cp -f "$TMP"/jni/jniLibs/arm64-v8a/*.so "$MAIN/jniLibs/arm64-v8a/"
-for p in encoder decoder joiner; do
-  cp -f "$TMP/kws/$M/$p-epoch-12-avg-2-chunk-16-left-64.onnx" "$MAIN/assets/kws/"
-done
-cp -f "$TMP/kws/$M/tokens.txt" "$TMP/kws/$M/bpe.model" "$MAIN/assets/kws/"
-printf '\n' > "$MAIN/assets/kws/keywords.txt"
-cp -f "$TMP/vad/silero_vad.onnx" "$MAIN/assets/vad/"
-rm -rf "$MAIN/assets/espeak-ng-data"
-while read -r f sha; do
-  mkdir -p "$(dirname "$MAIN/assets/espeak-ng-data/$f")"
-  cp -f "$TMP/espeak/espeak-ng-data/$f" "$MAIN/assets/espeak-ng-data/$f"
-done <<<"$ESPEAK_FILES"
-
-echo "Installed verified sherpa-onnx native libs and wake/VAD/espeak assets."
+echo "Installed verified sherpa-onnx native libs and wake/VAD assets (espeak data skipped=${SKIP_ESPEAK:-0})."

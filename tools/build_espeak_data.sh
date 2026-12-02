@@ -4,8 +4,9 @@
 # upstream espeak-ng-data archive the fetch script pins (the hashes below are the same).
 #
 # Usage:
-#   tools/build_espeak_data.sh --source /path/to/espeak-ng-checkout   # F-Droid recipe (srclib)
-#   tools/build_espeak_data.sh --download                             # local dev, verifies the ZIP hash
+#   tools/build_espeak_data.sh                                        # uses the vendor/espeak-ng submodule
+#   tools/build_espeak_data.sh --download                             # verified ZIP instead of the submodule
+#   tools/build_espeak_data.sh --source /path/to/espeak-ng-checkout
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,7 +26,11 @@ case "${1:-}" in
     unzip -q "$TMP/e.zip" -d "$TMP"
     SRC="$TMP/espeak-ng-$SRC_REV"
     ;;
-  *) echo "usage: $0 --source <dir> | --download" >&2; exit 2 ;;
+  "")
+    SRC="$HERE/vendor/espeak-ng"
+    [ -d "$SRC" ] || { echo "submodule not checked out: run git submodule update --init" >&2; exit 2; }
+    ;;
+  *) echo "usage: $0 [--source <dir> | --download]" >&2; exit 2 ;;
 esac
 
 # Same configuration the docs pin: static, CLI + data only, no audio backends.

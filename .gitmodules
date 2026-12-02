@@ -1,0 +1,3 @@
+[submodule "vendor/espeak-ng"]
+	path = vendor/espeak-ng
+	url = https://github.com/csukuangfj/espeak-ng.git

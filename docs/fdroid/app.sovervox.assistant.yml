@@ -22,12 +22,10 @@ Builds:
     sudo:
       - apt-get update
       - apt-get install -y bzip2 cmake build-essential
-    srclibs:
-      - espeak-ng@ed530aa113046142eb5115cf2fc9157854d0ffe1
     prebuild:
       - SKIP_ESPEAK=1 ../tools/fetch_voice_assets.sh
     build:
-      - ../tools/build_espeak_data.sh --source $$espeak-ng$$
+      - ../tools/build_espeak_data.sh
       - ./gradlew assembleRelease
     scanignore:
       - app/src/main/jniLibs/arm64-v8a/libonnxruntime.so
@@ -43,7 +41,7 @@ MaintainerNotes: |-
 
   eSpeak data: the 13 English files (`en_dict`, `intonations`, `phondata`,
   `phonindex`, `phontab` and the eight `lang/gmw/en*` voices) are compiled
-  from the pinned eSpeak NG source in `srclibs` during prebuild, not
+  from the `vendor/espeak-ng` submodule (commit ed530aa) during prebuild, not
   downloaded. The script aborts unless every output matches the upstream
   SHA-256, so a divergence between source revision and data fails loudly.
 

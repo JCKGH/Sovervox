@@ -6,7 +6,7 @@
 
 A scan of the populated source tree with `fdroidserver` 2.4.6 used to report seven problems. Both categories are now addressed:
 
-- **Five compiled English eSpeak files** (`en_dict`, `intonations`, `phondata`, `phonindex`, `phontab`). These are no longer downloaded: `tools/build_espeak_data.sh` compiles them from the pinned eSpeak NG source in the recipe's `srclibs` during `prebuild`, and aborts unless every output matches the upstream SHA-256. They are build products now, and the scanner does not see them.
+- **Five compiled English eSpeak files** (`en_dict`, `intonations`, `phondata`, `phonindex`, `phontab`). These are no longer downloaded: `tools/build_espeak_data.sh` compiles them from the pinned `vendor/espeak-ng` git submodule during `prebuild`, and aborts unless every output matches the upstream SHA-256. They are build products now, and the scanner does not see them.
 - **Two native libraries** (`libsherpa-onnx-jni.so`, `libonnxruntime.so`). These are still prebuilt and are the only two `scanignore` entries. Both are Apache-2.0, both come from the hash-verified sherpa-onnx v1.13.8 Android archive that `tools/fetch_voice_assets.sh` fetches, and both can be rebuilt from the pinned sources and recipe documented in [Native voice sources](../native-voice-sources.md).
 
 The native libraries are the one remaining gap against a pure source build. Building ONNX Runtime for arm64 inside the recipe is possible with the documented CMake edits but was not part of this submission; the maintainer notes state the provenance and the build route plainly rather than claiming a source build.

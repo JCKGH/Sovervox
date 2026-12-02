@@ -46,9 +46,8 @@ A hosted OpenAI-compatible API works too, including Venice. DAVx5, Proton and Et
 
 ## Install
 
-- **[GitHub Releases](https://github.com/JCKGH/Sovervox-Android/releases/latest)** — download `Sovervox-<version>-arm64-v8a.apk`, check the published SHA-256, then install. The signing certificate fingerprint is in [`docs/verifying-releases.md`](docs/verifying-releases.md).
-- **Obtainium** — add `https://github.com/JCKGH/Sovervox-Android` as an app source.
-- **F-Droid** — not listed yet. The [draft build recipe](docs/fdroid/) is available for review.
+- **[GitHub Releases](https://github.com/JCKGH/Sovervox/releases/latest)** — download `Sovervox-<version>-arm64-v8a.apk`, check the published SHA-256, then install. The signing certificate fingerprint is in [`docs/verifying-releases.md`](docs/verifying-releases.md).
+- **Obtainium** — add `https://github.com/JCKGH/Sovervox` as an app source.
 - Android 14+, `arm64-v8a`. Download the optional transcription and voice models in Settings.
 
 Then: set Sovervox as Default Digital Assistant, switch on **Use text from screen** and **Use screenshot** on that same settings page, add your endpoint, and download the on-device speech models.

@@ -25,16 +25,12 @@ Full disclosure up front: **this is a vibe-coded project.** I directed and teste
 - API key stored in the Android Keystore, not plaintext.
 - Screen reading is opt-in and can now be switched off entirely; a sensitive-app denylist keeps banking-style apps out of what's sent.
 - Local notes are Keystore-encrypted; CalDAV `DAV:href` is same-origin checked.
-- Releases are signed with a pinned certificate and published with SHA-256 checksums; dependencies are hash-pinned; the F-Droid recipe pins them and builds the bundled phonetic data from source.
+- Releases are signed with a pinned certificate and published with SHA-256 checksums; dependencies are hash-pinned, and the bundled phonetic data is built from source.
 - Latest release fixes a real bug reported here in spirit: the wake listener used to grab the microphone back from other apps, which cut off FUTO keyboard dictation after two or three words.
 
 **What's rough**
 
 Single ABI (arm64 only), ~45 MB, Android 14+. Local STT/TTS models are optional downloads of a few hundred MB each. Some integrations are fiddly to set up (Home Assistant, CalDAV, Joplin). Pre-1.0, so expect rough edges; the changelog is honest about them.
-
-**F-Droid**
-
-I submitted it to F-Droid. The scanner findings are resolved and the recipe is clean, but it's three days old and F-Droid wants three months of history unless the app has users — so it's sitting in review, not available there yet. For now: releases on GitHub, installable by hand or via Obtainium.
 
 **Try it**
 
@@ -65,7 +61,7 @@ It holds the Android assistant role (system gesture opens it), can speak replies
 
 **Caveats, plainly**
 
-Arm64 only, Android 14+, ~45 MB. Local TTS/STT models are optional downloads. Integrations need configuration. Pre-1.0. F-Droid submission is in review but blocked by their three-month-history rule for now.
+Arm64 only, Android 14+, ~45 MB. Local TTS/STT models are optional downloads. Integrations need configuration. Pre-1.0.
 
 **Links**
 

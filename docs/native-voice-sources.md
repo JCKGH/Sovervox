@@ -12,7 +12,7 @@ The Android app source is tagged [`v0.9.2`](https://github.com/JCKGH/Sovervox-An
 
 ## Rebuilding the English phonetic data
 
-`tools/build_espeak_data.sh` automates the following. Pass `--download` to fetch and hash-check the source archive yourself, `--source DIR` to build from an existing checkout, or no argument to use the `vendor/espeak-ng` submodule the F-Droid recipe builds. The script verifies all 13 outputs against the hashes in `tools/fetch_voice_assets.sh` and fails on any difference.
+`tools/build_espeak_data.sh` automates the following. Pass `--download` to fetch and hash-check the source archive yourself, `--source DIR` to build from an existing checkout, or no argument to use the `vendor/espeak-ng` submodule. The script verifies all 13 outputs against the hashes in `tools/fetch_voice_assets.sh` and fails on any difference.
 
 The APK contains five compiled eSpeak NG files (`en_dict`, `intonations`, `phondata`, `phonindex`, `phontab`) and eight `lang/gmw/en*` voice definitions. The original data archive does not record its source revision. All 13 packaged files can be reproduced byte for byte from the same [editable source archive](https://github.com/csukuangfj/espeak-ng/archive/ed530aa113046142eb5115cf2fc9157854d0ffe1.zip) used for the native voice engine. The source ZIP's SHA-256 is `e4e262cbe34f7fe21f91f1ba3397f2728e1f30eafbae7853f2b753a9ed13f0dd`.
 
@@ -31,4 +31,4 @@ cmake --install build
 
 Compare the 13 named files in `install/share/espeak-ng-data/` with the English-file SHA-256 list in [`tools/fetch_voice_assets.sh`](../tools/fetch_voice_assets.sh). Other languages and voices are not packaged.
 
-Native libraries for the app build are downloaded from [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8). Their SHA-256 digests are `3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f` (JNI) and `33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1` (ONNX Runtime). Matching these hashes identifies the binaries; it is not a claim that F-Droid has rebuilt or approved them.
+Native libraries for the app build are downloaded from [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8). Their SHA-256 digests are `3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f` (JNI) and `33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1` (ONNX Runtime). Matching these hashes identifies the binaries; it is not a claim that they were rebuilt from source for a given APK.

@@ -33,7 +33,7 @@ keyAlias=sovervox
 keyPassword=…
 ```
 
-Then `./gradlew --no-daemon assembleRelease` writes a signed APK to `app/build/outputs/apk/release/`. Without the file the build still succeeds unsigned, which is what F-Droid-style rebuilds do.
+Then `./gradlew --no-daemon assembleRelease` writes a signed APK to `app/build/outputs/apk/release/`. Without the file the build still succeeds unsigned, which is what a rebuild without the key produces.
 
 ## Native dependency source
 

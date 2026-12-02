@@ -32,10 +32,6 @@ Each release lists the SHA-256 of the APK next to it. Verify before installing:
 sha256sum Sovervox-x.y.z-arm64-v8a.apk
 ```
 
-## 3. F-Droid
-
-Sovervox is not installable from F-Droid yet. A recipe is submitted to `fdroiddata` requesting a source build on their toolchain, signed with the same certificate as the release. See [F-Droid packaging](fdroid/) for the scan and build status.
-
 ## Release key custody
 
 `keystore.properties` (store path + passwords) and the `.jks` file stay offline on the build machine and are never committed. Only the public certificate fingerprint above is published. Losing the key means every future release needs a new install (new signature), so it is backed up.

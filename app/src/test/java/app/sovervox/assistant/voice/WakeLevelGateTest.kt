@@ -55,4 +55,24 @@ class WakeLevelGateTest {
         repeat(2_000) { floor = WakeLevelGate.nextFloor(floor, 9_000f) }
         assertEquals(WakeLevelGate.MAX_FLOOR, floor, 0.001f)
     }
+
+    @Test
+    fun `a quiet room gets a real lift`() {
+        assertEquals(WakeLevelGate.KWS_MAX_GAIN, WakeLevelGate.kwsGain(50f), 0.001f)
+        assertEquals(8f, WakeLevelGate.kwsGain(100f), 0.001f)
+        assertEquals(2f, WakeLevelGate.kwsGain(600f), 0.001f)
+        // never attenuates a room that is already loud enough
+        assertEquals(1f, WakeLevelGate.kwsGain(1_500f), 0.001f)
+    }
+
+    @Test
+    fun `amplify scales and clips instead of overflowing`() {
+        val out = WakeLevelGate.amplify(floatArrayOf(0.1f, -0.1f, 0.9f), 4f)
+        assertEquals(0.4f, out[0], 0.0001f)
+        assertEquals(-0.4f, out[1], 0.0001f)
+        assertEquals(1f, out[2], 0.0001f)
+        // a gain of 1 must not copy the buffer
+        val same = floatArrayOf(0.5f)
+        assertTrue(WakeLevelGate.amplify(same, 1f) === same)
+    }
 }

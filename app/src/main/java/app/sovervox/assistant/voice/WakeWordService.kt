@@ -328,8 +328,14 @@ class WakeWordService : Service() {
             // Last frame that was speech OR clearly above the room floor; the hangover follows this
             // so a level-opened stream lives long enough to actually decode a phrase.
             var lastEnergy = Long.MIN_VALUE / 2
+            // Constant gain for the current KWS stream only; 1 = leave the audio alone.
+            var streamGain = 1f
             var lastTriggerMs = 0L
-            var preferMic = false
+            // Raw mic first, not VOICE_RECOGNITION: the voice-recognition path runs the platform's
+            // close-talk noise suppression and AGC, which strips most of a phrase said from the
+            // far side of a room. The silence ladder still swaps to VOICE_RECOGNITION if Android
+            // silences the raw stream.
+            var preferMic = true
             // Slow room-noise estimate for the level gate below; deliberately not a gain.
             var noiseFloor = 180f
 
@@ -609,17 +615,22 @@ class WakeWordService : Service() {
                         }
 
                         if ((speech || loudForKws) && stream == null) {
+                            // A constant gain for the life of this stream (never per-frame), so the
+                            // zipformer sees near-field-sized amplitudes for a far-field phrase
+                            // without the pumping that made us drop AGC. Only applied when the level
+                            // gate opened it: if Silero already called it speech the level is fine.
+                            streamGain = if (speech) 1f else WakeLevelGate.kwsGain(noiseFloor)
                             if (!speech && app.sovervox.assistant.BuildConfig.DEBUG) {
                                 android.util.Log.d(
                                     "SovervoxWake",
-                                    "KWS stream opened above the room floor (rms=${rms.toInt()} floor=${noiseFloor.toInt()} source=${sourceLabel(usedSource)})",
+                                    "KWS stream opened above the room floor (rms=${rms.toInt()} floor=${noiseFloor.toInt()} gain=${"%.1f".format(streamGain)} source=${sourceLabel(usedSource)})",
                                 )
                             }
                             stream = kws.createStream(keywordLines)
                             streamOpenedAtMs = System.currentTimeMillis()
-                            stream.acceptWaveform(preRoll.drain(), SAMPLE_RATE)
+                            stream.acceptWaveform(WakeLevelGate.amplify(preRoll.drain(), streamGain), SAMPLE_RATE)
                         } else if (stream != null) {
-                            stream.acceptWaveform(chunk, SAMPLE_RATE)
+                            stream.acceptWaveform(WakeLevelGate.amplify(chunk, streamGain), SAMPLE_RATE)
                         }
 
                         val activeStream = stream
@@ -683,6 +694,7 @@ class WakeWordService : Service() {
                                 // far-field phrase would be torn down on the very next frame.
                                 activeStream.release()
                                 stream = null
+                                streamGain = 1f
                             }
                         }
                     }
@@ -918,6 +930,19 @@ internal object WakeLevelGate {
     private const val TRACK_FACTOR = 6f
 
     fun isLoud(rms: Float, floor: Float): Boolean = rms > floor * LOUD_FACTOR
+
+    // Far-field speech reaches the mic at a fraction of near-field amplitude, and the zipformer
+    // was trained on near-field-sized input, so a quiet phrase is scored poorly even once the
+    // gate has let it through. Lift the whole stream by one constant factor derived from the room
+    // floor: constant, not per-frame, so the acoustic dynamics the model matches stay intact.
+    const val KWS_TARGET_FLOOR = 1_200f
+    const val KWS_MAX_GAIN = 8f
+
+    fun kwsGain(floor: Float): Float =
+        (KWS_TARGET_FLOOR / floor.coerceAtLeast(1f)).coerceIn(1f, KWS_MAX_GAIN)
+
+    fun amplify(samples: FloatArray, gain: Float): FloatArray =
+        if (gain == 1f) samples else FloatArray(samples.size) { (samples[it] * gain).coerceIn(-1f, 1f) }
 
     /** True for room-tone frames; a phrase or a transient must not pull the floor up. */
     fun shouldTrack(rms: Float, floor: Float): Boolean = rms < floor * TRACK_FACTOR

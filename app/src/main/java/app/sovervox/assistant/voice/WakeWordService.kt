@@ -325,8 +325,19 @@ class WakeWordService : Service() {
             val floatBuf = FloatArray(CHUNK_SAMPLES)
             var seen = 0L
             var lastSpeech = Long.MIN_VALUE / 2
+            // Last frame that was speech OR clearly above the room floor; the hangover follows this
+            // so a level-opened stream lives long enough to actually decode a phrase.
+            var lastEnergy = Long.MIN_VALUE / 2
+            // Constant gain for the current KWS stream only; 1 = leave the audio alone.
+            var streamGain = 1f
             var lastTriggerMs = 0L
-            var preferMic = false
+            // Raw mic first, not VOICE_RECOGNITION: the voice-recognition path runs the platform's
+            // close-talk noise suppression and AGC, which strips most of a phrase said from the
+            // far side of a room. The silence ladder still swaps to VOICE_RECOGNITION if Android
+            // silences the raw stream.
+            var preferMic = true
+            // Slow room-noise estimate for the level gate below; deliberately not a gain.
+            var noiseFloor = 180f
 
             // Another app capturing (keyboard dictation, recorder, call app) silences us. Restarting our
             // recorder re-arbitrates audio policy and silences *that* app instead, so a keyboard voice
@@ -583,6 +594,17 @@ class WakeWordService : Service() {
                         verifyBuffer.push(chunk)
                         if (speech) lastSpeech = seen
 
+                        // Far-field speech can sit under Silero's near-talk threshold, so a slow
+                        // room-noise floor also opens the KWS stream. Level is read, never gained:
+                        // per-frame AGC would pump the features the zipformer matches against.
+                        // Only room-tone frames move the floor; a phrase or a door slam must not
+                        // drag it up and hide the next quiet syllable.
+                        if (!speech && WakeLevelGate.shouldTrack(rms, noiseFloor)) {
+                            noiseFloor = WakeLevelGate.nextFloor(noiseFloor, rms)
+                        }
+                        val loudForKws = WakeLevelGate.isLoud(rms, noiseFloor)
+                        if (speech || loudForKws) lastEnergy = seen
+
                         val nowDiag = System.currentTimeMillis()
                         if (speech && nowDiag - lastDiagMs > 1_200L) {
                             lastDiagMs = nowDiag
@@ -592,12 +614,23 @@ class WakeWordService : Service() {
                             peakRms = 0f
                         }
 
-                        if (speech && stream == null) {
+                        if ((speech || loudForKws) && stream == null) {
+                            // A constant gain for the life of this stream (never per-frame), so the
+                            // zipformer sees near-field-sized amplitudes for a far-field phrase
+                            // without the pumping that made us drop AGC. Only applied when the level
+                            // gate opened it: if Silero already called it speech the level is fine.
+                            streamGain = if (speech) 1f else WakeLevelGate.kwsGain(noiseFloor)
+                            if (!speech && app.sovervox.assistant.BuildConfig.DEBUG) {
+                                android.util.Log.d(
+                                    "SovervoxWake",
+                                    "KWS stream opened above the room floor (rms=${rms.toInt()} floor=${noiseFloor.toInt()} gain=${"%.1f".format(streamGain)} source=${sourceLabel(usedSource)})",
+                                )
+                            }
                             stream = kws.createStream(keywordLines)
                             streamOpenedAtMs = System.currentTimeMillis()
-                            stream.acceptWaveform(preRoll.drain(), SAMPLE_RATE)
+                            stream.acceptWaveform(WakeLevelGate.amplify(preRoll.drain(), streamGain), SAMPLE_RATE)
                         } else if (stream != null) {
-                            stream.acceptWaveform(chunk, SAMPLE_RATE)
+                            stream.acceptWaveform(WakeLevelGate.amplify(chunk, streamGain), SAMPLE_RATE)
                         }
 
                         val activeStream = stream
@@ -618,7 +651,7 @@ class WakeWordService : Service() {
                                 if (app.sovervox.assistant.BuildConfig.DEBUG) {
                                     android.util.Log.i(
                                         "SovervoxWake",
-                                        "KEYWORD TRIGGERED! phrase='$phrase' kw='$triggeredKw' interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
+                                        "KEYWORD TRIGGERED! phrase='$phrase' kw='$triggeredKw' peakRms=${peakRms.toInt()} interactive=${isInteractive()} keyguard=${isKeyguardLocked()} silenced=$silenced source=${sourceLabel(usedSource)}",
                                     )
                                 }
                                 val wakeAudio = verifyBuffer.snapshot()
@@ -654,11 +687,14 @@ class WakeWordService : Service() {
                                     onWakeDetected()
                                     break
                                 }
-                            } else if ((!speech && seen - lastSpeech > HANGOVER_SAMPLES) || (nowLoopMs - streamOpenedAtMs > 8_000L)) {
+                            } else if ((!speech && seen - maxOf(lastSpeech, lastEnergy) > HANGOVER_SAMPLES) || (nowLoopMs - streamOpenedAtMs > 8_000L)) {
                                 // Also cap any single KWS stream at 8s so continuous room noise / TV
                                 // never lets the zipformer beam drift stale and ignore "Hey Voxa"!
+                                // The hangover counts level as well as VAD, or a stream opened by a
+                                // far-field phrase would be torn down on the very next frame.
                                 activeStream.release()
                                 stream = null
+                                streamGain = 1f
                             }
                         }
                     }
@@ -875,6 +911,43 @@ internal object MicSilenceRecovery {
         completedSoftRestarts < MAX_SOFT_RESTARTS -> Action.SOFT_RESTART
         else -> Action.REBUILD_WITH_OTHER_SOURCE
     }
+}
+
+/**
+ * Level gate that lets the keyword spotter start on far-field speech Silero marks as non-speech.
+ *
+ * The floor follows room-tone frames only, so a phrase (or a door slam) cannot drag it up and hide
+ * the next quiet syllable, and a genuinely noisy room still raises the gate instead of leaving the
+ * spotter open permanently. Deliberately a gate, not a gain: AGC across 32 ms chunks was measured
+ * to break the zipformer's features.
+ */
+internal object WakeLevelGate {
+    const val MIN_FLOOR = 45f
+    const val MAX_FLOOR = 1_200f
+    private const val LOUD_FACTOR = 2.0f
+    // A steady fan or road noise is room tone even when it is loud; only a spike well clear of the
+    // floor counts as a transient worth ignoring.
+    private const val TRACK_FACTOR = 6f
+
+    fun isLoud(rms: Float, floor: Float): Boolean = rms > floor * LOUD_FACTOR
+
+    // Far-field speech reaches the mic at a fraction of near-field amplitude, and the zipformer
+    // was trained on near-field-sized input, so a quiet phrase is scored poorly even once the
+    // gate has let it through. Lift the whole stream by one constant factor derived from the room
+    // floor: constant, not per-frame, so the acoustic dynamics the model matches stay intact.
+    const val KWS_TARGET_FLOOR = 1_200f
+    const val KWS_MAX_GAIN = 8f
+
+    fun kwsGain(floor: Float): Float =
+        (KWS_TARGET_FLOOR / floor.coerceAtLeast(1f)).coerceIn(1f, KWS_MAX_GAIN)
+
+    fun amplify(samples: FloatArray, gain: Float): FloatArray =
+        if (gain == 1f) samples else FloatArray(samples.size) { (samples[it] * gain).coerceIn(-1f, 1f) }
+
+    /** True for room-tone frames; a phrase or a transient must not pull the floor up. */
+    fun shouldTrack(rms: Float, floor: Float): Boolean = rms < floor * TRACK_FACTOR
+
+    fun nextFloor(floor: Float, rms: Float): Float = (floor * 0.97f + rms * 0.03f).coerceIn(MIN_FLOOR, MAX_FLOOR)
 }
 
 internal class FloatRingBuffer(capacity: Int) {

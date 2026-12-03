@@ -33,7 +33,8 @@ class SpeakerVerifier(private val ctx: Context) {
     }
 
     fun enrollFromFloats(samples: FloatArray): Result<Int> = runCatching {
-        val emb = extractEmbedding(samples) ?: error("Could not extract voiceprint — speak clearly for 2-3 seconds.")
+        val emb = extractEmbedding(VoiceprintProbe.prepare(samples))
+            ?: error("Could not extract voiceprint — speak clearly for 2-3 seconds.")
         val existing = loadStoredEmbeddings().toMutableList()
         existing += emb
         val trimmed = existing.takeLast(3)
@@ -60,7 +61,7 @@ class SpeakerVerifier(private val ctx: Context) {
     fun verifySamples(samples: FloatArray, threshold: Float = 0.36f): Pair<Boolean, Float> {
         val stored = loadStoredEmbeddings()
         if (stored.isEmpty() || !isModelReady()) return true to 1f
-        val probe = extractEmbedding(samples) ?: return false to 0f
+        val probe = extractEmbedding(VoiceprintProbe.prepare(samples)) ?: return false to 0f
         val bestSingle = stored.maxOf { cosineSimilarity(it, probe) }
         val centroid = averageNormalized(stored)
         val simCentroid = if (centroid != null) cosineSimilarity(centroid, probe) else bestSingle
@@ -155,4 +156,72 @@ class SpeakerVerifier(private val ctx: Context) {
         val denom = sqrt(na) * sqrt(nb)
         return if (denom <= 1e-9) 0f else (dot / denom).toFloat()
     }
+}
+
+/**
+ * Probe conditioning for the owner voiceprint, kept free of Android types so it is unit-tested.
+ *
+ * Both steps exist for the same reason: a wake phrase spoken at arm's length arrives quieter, with
+ * more leading silence, than the close-up clips used for enrolment. Without this the model scores
+ * the same speaker lower from across the room and the wake is rejected as a stranger.
+ */
+internal object VoiceprintProbe {
+    private const val SAMPLE_RATE = 16_000
+
+    /**
+     * Keeps only the speech region of a clip (20 ms frames, 100 ms margin).
+     *
+     * Probes are taken from a continuous ring buffer, so a late trigger leaves over a second of
+     * silence in front of the phrase. TitaNet averages across the whole input, and that leading
+     * silence dilutes the embedding most at a distance, where room tone is relatively loud.
+     */
+    fun trimToSpeech(samples: FloatArray, frame: Int = SAMPLE_RATE / 50): FloatArray {
+        if (frame <= 0 || samples.size <= frame * 4) return samples
+        val frames = samples.size / frame
+        val energy = FloatArray(frames)
+        for (f in 0 until frames) {
+            var sum = 0.0
+            val base = f * frame
+            for (i in 0 until frame) {
+                val s = samples[base + i].toDouble()
+                sum += s * s
+            }
+            energy[f] = kotlin.math.sqrt(sum / frame).toFloat()
+        }
+        var peak = 0f
+        for (e in energy) if (e > peak) peak = e
+        if (peak <= 1e-4f) return samples
+        val gate = peak * 0.10f
+        var first = -1
+        var last = -1
+        for (f in energy.indices) {
+            if (energy[f] >= gate) {
+                if (first < 0) first = f
+                last = f
+            }
+        }
+        if (first < 0) return samples
+        val margin = 5
+        val start = (first - margin).coerceAtLeast(0) * frame
+        val end = (last + margin + 1).coerceAtMost(frames) * frame
+        if (end - start < SAMPLE_RATE / 4) return samples
+        return samples.copyOfRange(start, end)
+    }
+
+    /**
+     * Peak-normalise to 0.85 so a far-field probe reaches the model at the same level as a
+     * close-up enrolment clip instead of being scored as a different, quieter speaker.
+     */
+    fun normaliseLevel(samples: FloatArray): FloatArray {
+        var peak = 0f
+        for (v in samples) {
+            val a = kotlin.math.abs(v)
+            if (a > peak) peak = a
+        }
+        if (peak <= 1e-4f || peak >= 0.84f) return samples
+        val gain = 0.85f / peak
+        return FloatArray(samples.size) { samples[it] * gain }
+    }
+
+    fun prepare(samples: FloatArray): FloatArray = normaliseLevel(trimToSpeech(samples))
 }

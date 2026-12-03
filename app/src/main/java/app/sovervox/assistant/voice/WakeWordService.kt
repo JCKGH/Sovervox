@@ -331,7 +331,7 @@ class WakeWordService : Service() {
             var lastTriggerMs = 0L
             var preferMic = false
             // Slow room-noise estimate for the level gate below; deliberately not a gain.
-            var noiseFloor = 220f
+            var noiseFloor = 180f
 
             // Another app capturing (keyboard dictation, recorder, call app) silences us. Restarting our
             // recorder re-arbitrates audio policy and silences *that* app instead, so a keyboard voice
@@ -910,9 +910,9 @@ internal object MicSilenceRecovery {
  * to break the zipformer's features.
  */
 internal object WakeLevelGate {
-    const val MIN_FLOOR = 60f
+    const val MIN_FLOOR = 45f
     const val MAX_FLOOR = 1_200f
-    private const val LOUD_FACTOR = 2.5f
+    private const val LOUD_FACTOR = 2.0f
     // A steady fan or road noise is room tone even when it is loud; only a spike well clear of the
     // floor counts as a transient worth ignoring.
     private const val TRACK_FACTOR = 6f

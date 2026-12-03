@@ -12,12 +12,15 @@ class WakeLevelGateTest {
         assertTrue(WakeLevelGate.isLoud(rms = 900f, floor = 220f))
         // a phrase at arm's length in a quiet room: still well under a near-talk VAD
         assertTrue(WakeLevelGate.isLoud(rms = 640f, floor = 220f))
+        // soft, from across the room
+        assertTrue(WakeLevelGate.isLoud(rms = 480f, floor = 220f))
     }
 
     @Test
     fun `room tone on its own does not open the spotter`() {
+        // floor * 2.0 is the trigger, so quiet-room tone stays closed
         assertFalse(WakeLevelGate.isLoud(rms = 250f, floor = 220f))
-        assertFalse(WakeLevelGate.isLoud(rms = 550f, floor = 220f))
+        assertFalse(WakeLevelGate.isLoud(rms = 420f, floor = 220f))
     }
 
     @Test

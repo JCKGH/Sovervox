@@ -120,6 +120,10 @@ class NotesClient(
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val bodyText = resp.body?.string().orEmpty()
+                android.util.Log.w(
+                    "SovervoxNotes",
+                    "Joplin PUT $url failed: HTTP ${resp.code} e2ee=${mkRecord != null} parentId='$parentId' bytes=${uploadPayload.length} body=${bodyText.take(600)}",
+                )
                 val msg = runCatching { JSONObject(bodyText).optString("error") }.getOrNull().orEmpty()
                 error("Joplin Server PUT failed: HTTP ${resp.code}${if (msg.isNotBlank()) " ($msg)" else ""}")
             }
@@ -269,16 +273,42 @@ class NotesClient(
         parentId: String,
         nowIso: String,
         cipherText: String,
-    ): String = buildString {
-        append("\n\n")
-        append("id: $id\n")
-        append("parent_id: $parentId\n")
-        append("updated_time: $nowIso\n")
-        append("encryption_cipher_text: $cipherText\n")
-        append("encryption_applied: 1\n")
-        append("is_shared: 0\n")
-        append("share_id: \n")
-        append("type_: 1\n")
+    ): String {
+        // Same field set and ordering Joplin itself writes for an encrypted note: the body is
+        // empty and the real content lives in encryption_cipher_text. created_time matters
+        // because the server validates every metadata property it receives.
+        val props = listOf(
+            "id: $id",
+            "parent_id: $parentId",
+            "created_time: $nowIso",
+            "updated_time: $nowIso",
+            "is_conflict: 0",
+            "latitude: 0.00000000",
+            "longitude: 0.00000000",
+            "altitude: 0.0000",
+            "author: ",
+            "source_url: ",
+            "is_todo: 0",
+            "todo_due: 0",
+            "todo_completed: 0",
+            "source: sovervox",
+            "source_application: app.sovervox.assistant",
+            "application_data: ",
+            "order: 0",
+            "user_created_time: $nowIso",
+            "user_updated_time: $nowIso",
+            "encryption_cipher_text: $cipherText",
+            "encryption_applied: 1",
+            "markup_language: 1",
+            "is_shared: 0",
+            "share_id: ",
+            "conflict_original_id: ",
+            "master_key_id: ",
+            "user_data: ",
+            "type_: 1",
+        )
+        // No trailing newline: see buildJoplinNotePayload.
+        return "\n\n${props.joinToString("\n")}"
     }
 
     internal fun buildJoplinNotePayload(
@@ -287,39 +317,42 @@ class NotesClient(
         body: String,
         parentId: String,
         nowIso: String,
-    ): String = buildString {
-        append(title.ifBlank { "Quick Note" })
-        append("\n\n")
-        append(body)
-        append("\n\n")
-        append("id: $id\n")
-        append("parent_id: $parentId\n")
-        append("created_time: $nowIso\n")
-        append("updated_time: $nowIso\n")
-        append("is_conflict: 0\n")
-        append("latitude: 0.00000000\n")
-        append("longitude: 0.00000000\n")
-        append("altitude: 0.0000\n")
-        append("author: \n")
-        append("source_url: \n")
-        append("is_todo: 0\n")
-        append("todo_due: 0\n")
-        append("todo_completed: 0\n")
-        append("source: sovervox\n")
-        append("source_application: app.sovervox.assistant\n")
-        append("application_data: \n")
-        append("order: 0\n")
-        append("user_created_time: $nowIso\n")
-        append("user_updated_time: $nowIso\n")
-        append("encryption_cipher_text: \n")
-        append("encryption_applied: 0\n")
-        append("markup_language: 1\n")
-        append("is_shared: 0\n")
-        append("share_id: \n")
-        append("conflict_original_id: \n")
-        append("master_key_id: \n")
-        append("user_data: \n")
-        append("type_: 1\n")
+    ): String {
+        val props = listOf(
+            "id: $id",
+            "parent_id: $parentId",
+            "created_time: $nowIso",
+            "updated_time: $nowIso",
+            "is_conflict: 0",
+            "latitude: 0.00000000",
+            "longitude: 0.00000000",
+            "altitude: 0.0000",
+            "author: ",
+            "source_url: ",
+            "is_todo: 0",
+            "todo_due: 0",
+            "todo_completed: 0",
+            "source: sovervox",
+            "source_application: app.sovervox.assistant",
+            "application_data: ",
+            "order: 0",
+            "user_created_time: $nowIso",
+            "user_updated_time: $nowIso",
+            "encryption_cipher_text: ",
+            "encryption_applied: 0",
+            "markup_language: 1",
+            "is_shared: 0",
+            "share_id: ",
+            "conflict_original_id: ",
+            "master_key_id: ",
+            "user_data: ",
+            "type_: 1",
+        )
+        // Joplin's serializer joins the metadata lines without a trailing newline, and its
+        // unserialize() walks backwards from the last line and stops at the first blank one.
+        // A trailing "\n" would make that first line blank, so no property would be read at all
+        // and Joplin Server would reject the item with "Missing required property: type_".
+        return "${title.ifBlank { "Quick Note" }}\n\n${body}\n\n${props.joinToString("\n")}"
     }
 
     internal fun parseJoplinNote(raw: String, decryptedMasterKey: String? = null): Pair<String, String>? {

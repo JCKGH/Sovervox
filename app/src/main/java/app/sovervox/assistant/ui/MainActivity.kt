@@ -856,6 +856,10 @@ private fun SettingsScreen(
                 if (cfg.wakeWordEnabled) WakeWordService.start(ctx)
             },
         )
+        ToggleRow("Play a short chime when it starts listening", cfg.wakeChimeEnabled) {
+            cfg = cfg.copy(wakeChimeEnabled = it)
+            ConfigStore.save(ctx, cfg)
+        }
         val pauseOptions = listOf(
             "Short pause (1.4s)" to 1_400L,
             "Normal pause (2.0s, default)" to 2_000L,
@@ -990,6 +994,11 @@ private fun SettingsScreen(
             cfg = cfg.copy(speakerVerificationEnabled = it)
             ConfigStore.save(ctx, cfg)
         }
+        Text(
+            "Enrol from the distance you normally talk to the phone. Samples and wake phrases are level-normalised, so a close-up enrolment still recognises a far-field wake.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = {

@@ -33,6 +33,7 @@ import app.sovervox.assistant.ui.TrampolineActivity
 import app.sovervox.assistant.voice.SpeakerVerifier
 import app.sovervox.assistant.voice.SpeechEngine
 import app.sovervox.assistant.voice.SovervoxVoiceInteractionService
+import app.sovervox.assistant.voice.WakeChime
 import app.sovervox.assistant.voice.WakeWordService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -601,13 +602,21 @@ class AssistantController(
         activeJob = scope.launch {
             val myJob = kotlin.coroutines.coroutineContext[Job]
             fun stillCurrent() = activeJob === myJob
+            var chimePlayed = false
             try {
                 val wav = withContext(Dispatchers.IO) {
                     // Brief yield if WakeWordService is releasing AudioRecord
                     if (WakeWordService.running.value) Thread.sleep(120)
                     speech.recordUntilSilence(
                         silenceStopMs = cfg.silenceStopMs,
+                        speechGuardMs = 260L,
                     ) { amp ->
+                        // The first amplitude frame means the recorder is genuinely live, so the
+                        // "ready" chime can never fire into a dead microphone.
+                        if (!chimePlayed) {
+                            chimePlayed = true
+                            WakeChime.play(appContext)
+                        }
                         _state.update { it.copy(amplitude = amp) }
                     }
                 }

@@ -91,6 +91,8 @@ class SpeechEngine(
         maxDurationMs: Long = 30_000L,
         silenceStopMs: Long = 2_000L,
         noSpeechTimeoutMs: Long = 7_500L,
+        /** Audio shorter than this is not counted as the start of speech (the ready chime). */
+        speechGuardMs: Long = 0L,
         onAmplitude: (Float) -> Unit = {},
     ): ByteArray? {
         if (!hasRecordPermission()) return null
@@ -178,8 +180,12 @@ class SpeechEngine(
                 }
 
                 if (isSpeech) {
-                    heardSpeech = true
-                    lastSpeechMs = now
+                    // The ready chime is a tone, not the user: it must not start the silence
+                    // countdown, or the turn would close 2s after the beep while they draw breath.
+                    if (now - startMs >= speechGuardMs) {
+                        heardSpeech = true
+                        lastSpeechMs = now
+                    }
                 } else if (heardSpeech && (now - lastSpeechMs) >= silenceStopMs) {
                     break
                 } else if (!heardSpeech && (now - startMs) >= noSpeechTimeoutMs) {

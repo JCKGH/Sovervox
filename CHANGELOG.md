@@ -2,6 +2,16 @@
 
 All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versionCode` increases monotonically.
 
+## 0.9.4 — 2026-12-03
+
+### Added
+- A short two-note chime when a voice turn starts listening. It plays only once the microphone is genuinely live, and stays quiet on silent, in Do Not Disturb or with the media volume at zero (vibrate still chimes). Settings → Wake word has a switch for it.
+
+### Fixed
+- Wake detection at a distance. Silero's wake gate is tuned for near-talk and could mark a phrase across the room as non-speech, so the keyword spotter never opened; a slow room-noise gate now starts it on far-field speech too, without adding any gain stage.
+- The owner voiceprint no longer rejects you for standing further away. Enrolment clips and wake phrases are trimmed to the speech and peak-normalised before the model sees them, so a quiet far-field phrase is scored at the same level as a close-up sample. Existing enrolments benefit without re-recording.
+- The trigger trace records the peak level, so a distance miss can be told apart from a level-independent one.
+
 ## 0.9.3 — 2026-12-01
 
 ### Fixed

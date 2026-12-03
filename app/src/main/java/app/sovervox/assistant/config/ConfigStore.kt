@@ -127,6 +127,8 @@ data class SovervoxConfig(
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = "Hey Sovervox",
     val wakeSensitivity: Float = 0.18f,
+    /** Short "I'm ready" chime once a voice turn's microphone is live. */
+    val wakeChimeEnabled: Boolean = true,
     val silenceStopMs: Long = 2_000L,
     val offlineFastPathEnabled: Boolean = true,
     val followUpConversationMode: Boolean = false,
@@ -200,6 +202,7 @@ object ConfigStore {
                 wakeWordEnabled = j.optBoolean("wakeWordEnabled", false),
                 wakePhrase = j.optString("wakePhrase", "Hey Sovervox"),
                 wakeSensitivity = j.optDouble("wakeSensitivity", 0.18).toFloat().coerceIn(0.10f, 0.70f),
+                wakeChimeEnabled = j.optBoolean("wakeChimeEnabled", true),
                 silenceStopMs = j.optLong("silenceStopMs", 2_000L).coerceIn(1_000L, 4_500L),
                 offlineFastPathEnabled = j.optBoolean("offlineFastPathEnabled", true),
                 followUpConversationMode = j.optBoolean("followUpConversationMode", false),
@@ -257,6 +260,7 @@ object ConfigStore {
             put("wakeWordEnabled", cfg.wakeWordEnabled)
             put("wakePhrase", cfg.wakePhrase.trim().ifEmpty { "Hey Sovervox" })
             put("wakeSensitivity", cfg.wakeSensitivity.toDouble())
+            put("wakeChimeEnabled", cfg.wakeChimeEnabled)
             put("silenceStopMs", cfg.silenceStopMs)
             put("offlineFastPathEnabled", cfg.offlineFastPathEnabled)
             put("followUpConversationMode", cfg.followUpConversationMode)

@@ -1,6 +1,6 @@
-# Native voice sources for 0.9.2
+# Native voice sources
 
-The Android app source is tagged [`v0.9.2`](https://github.com/JCKGH/Sovervox-Android/tree/v0.9.2). Its [voice asset script](../tools/fetch_voice_assets.sh) pins the inputs used to build the APK. The APK's `assets/licenses/` directory contains the license texts and notices. The optional transcription, synthesis and speaker-verification models are not in the APK.
+The Android app source is tagged [`v0.9.3`](https://github.com/JCKGH/Sovervox/tree/v0.9.3). Its [voice asset script](../tools/fetch_voice_assets.sh) pins the inputs used to build the APK. The APK's `assets/licenses/` directory contains the license texts and notices. The optional transcription, synthesis and speaker-verification models are not in the APK.
 
 | Bundled component | Where to get its source and build instructions |
 |---|---|

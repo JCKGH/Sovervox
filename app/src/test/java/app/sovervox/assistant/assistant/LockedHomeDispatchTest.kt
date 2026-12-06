@@ -175,6 +175,19 @@ class LockedHomeDispatchTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun concatenatedEntryNamesStayBehindUnlockWhileTheirLightsStayEveryday() {
+        // "frontdoor" / "garagedoor" have no underscore before the keyword; they must still be protected.
+        for (id in listOf("switch.frontdoor", "switch.backdoor", "switch.garagedoor", "switch.front_gate")) {
+            assertTrue(id, call("switch", "turn_off", id).second)
+            assertNotNull(id, controller.state.value.pendingUnlock)
+        }
+        assertEquals(0, server.requestCount)
+        server.enqueue(MockResponse().setBody("[]"))
+        assertFalse(call("homeassistant", "turn_off", "switch.frontdoor_lights").second)
+        assertEquals("/api/services/switch/turn_off", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun relockingDuringConfirmationStopsThePreviouslyUnlockedSecurityCommand() = runBlocking {
         val keyguard = shadowOf(RuntimeEnvironment.getApplication().getSystemService(KeyguardManager::class.java))
         keyguard.setKeyguardLocked(false)

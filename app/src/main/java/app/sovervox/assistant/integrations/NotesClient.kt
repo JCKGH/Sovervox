@@ -120,10 +120,13 @@ class NotesClient(
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val bodyText = resp.body?.string().orEmpty()
-                android.util.Log.w(
-                    "SovervoxNotes",
-                    "Joplin PUT $url failed: HTTP ${resp.code} e2ee=${mkRecord != null} parentId='$parentId' bytes=${uploadPayload.length} body=${bodyText.take(600)}",
-                )
+                // Server error bodies can echo request content; keep them out of release logcat.
+                if (app.sovervox.assistant.BuildConfig.DEBUG) {
+                    android.util.Log.w(
+                        "SovervoxNotes",
+                        "Joplin PUT $url failed: HTTP ${resp.code} e2ee=${mkRecord != null} parentId='$parentId' bytes=${uploadPayload.length} body=${bodyText.take(600)}",
+                    )
+                }
                 val msg = runCatching { JSONObject(bodyText).optString("error") }.getOrNull().orEmpty()
                 error("Joplin Server PUT failed: HTTP ${resp.code}${if (msg.isNotBlank()) " ($msg)" else ""}")
             }

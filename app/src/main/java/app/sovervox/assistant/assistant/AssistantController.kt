@@ -954,7 +954,10 @@ class AssistantController(
 
             when (result) {
                 is LlmTurnResult.Error -> {
-                    android.util.Log.w("SovervoxChat", "turn failed (model=$modelToUse): ${result.message}")
+                    // Provider error bodies can echo prompt content; keep them out of release logcat.
+                    if (app.sovervox.assistant.BuildConfig.DEBUG) {
+                        android.util.Log.w("SovervoxChat", "turn failed (model=$modelToUse): ${result.message}")
+                    }
                     appendItem(ChatRole.ERROR, result.message, locked = lockedNow)
                     _state.update { it.copy(busy = false, statusLine = null) }
                     return
@@ -1810,13 +1813,8 @@ class AssistantController(
                     val wav = speech.recordUntilSilence(maxDurationMs = 6_000L, silenceStopMs = 1_200L)
                     _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(listening = false) else it }
                     if (wav != null && gate.isActive) {
-                        val txt = speech.transcribe(cfg, apiKey, wav).getOrNull()?.trim()?.lowercase().orEmpty()
-                        when {
-                            Regex("""\b(yes|yeah|yep|confirm|approve|send|call|go ahead|do it)\b""").containsMatchIn(txt) ->
-                                gate.complete(true)
-                            Regex("""\b(no|nope|cancel|stop|never mind|abort|decline)\b""").containsMatchIn(txt) ->
-                                gate.complete(false)
-                        }
+                        val txt = speech.transcribe(cfg, apiKey, wav).getOrNull()
+                        VoiceConfirm.parse(txt.orEmpty())?.let { gate.complete(it) }
                     }
                 } catch (_: Throwable) {
                     // User can still tap Approve / Cancel on the card
@@ -1992,5 +1990,27 @@ class AssistantController(
             }
         }
         return JSONObject(msg.toString()).put("content", texts.joinToString("\n"))
+    }
+}
+
+/**
+ * Parses a spoken confirmation reply into approve (true), decline (false), or undecided (null);
+ * null leaves the card on screen for a tap or a clearer reply.
+ *
+ * Declines are checked before approvals, and the approve list carries no action verbs: a refusal
+ * like "no, don't send it" contains the word "send", so an approve-first match or a verb in the
+ * approve list would confirm the exact action the user just refused. STT also drops punctuation,
+ * so "dont" is listed next to "don't".
+ */
+internal object VoiceConfirm {
+    private val DECLINE = Regex("""\b(no|nope|nah|cancel|stop|abort|decline|wait|never mind|hold on|dont|don't|do not)\b""")
+    private val APPROVE = Regex("""\b(yes|yeah|yep|yup|ok|okay|sure|confirm|approve|go ahead|do it)\b""")
+
+    fun parse(transcript: String): Boolean? {
+        val txt = transcript.trim().lowercase()
+        if (txt.isEmpty()) return null
+        if (DECLINE.containsMatchIn(txt)) return false
+        if (APPROVE.containsMatchIn(txt)) return true
+        return null
     }
 }

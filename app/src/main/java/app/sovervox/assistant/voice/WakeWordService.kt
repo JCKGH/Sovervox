@@ -664,10 +664,12 @@ class WakeWordService : Service() {
                                         val verifier = SovervoxApp.instance.controller.speakerVerifier
                                         if (verifier.isEnrolled() && verifier.isModelReady()) {
                                             val (ok, score) = verifier.verifySamples(wakeAudio)
-                                            android.util.Log.i(
-                                                "SovervoxWake",
-                                                "Owner voiceprint check: ok=$ok score=${"%.3f".format(score)} audioSamples=${wakeAudio.size} keyguard=${isKeyguardLocked()}",
-                                            )
+                                            if (app.sovervox.assistant.BuildConfig.DEBUG) {
+                                                android.util.Log.i(
+                                                    "SovervoxWake",
+                                                    "Owner voiceprint check: ok=$ok score=${"%.3f".format(score)} audioSamples=${wakeAudio.size} keyguard=${isKeyguardLocked()}",
+                                                )
+                                            }
                                             if (!ok) {
                                                 _statusDetail.value = "Ignored non-owner voice (score ${"%.2f".format(score)})"
                                                 activeStream.release()

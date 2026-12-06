@@ -31,8 +31,10 @@ internal class HomeServiceCall private constructor(
             "fan" to setOf("percentage", "percentage_step", "preset_mode", "oscillating", "direction"),
             "humidifier" to setOf("humidity", "mode"),
         )
-        private val securityRelay = Regex("(?:^|_)(?:lock|unlock|deadbolt|bolt|alarm|siren|security|arm|armed|disarm|camera|keypad|opener|latch|strike|release|barrier|doorbell)(?:[0-9]+)?(?:_|$)")
-        private val entryRelay = Regex("(?:^|_)(?:door|garage|gate)(?:[0-9]+)?(?:_|$)")
+        // Concatenated names ("frontdoor", "garagedoor") carry no underscore before the keyword,
+        // so the suffix alternative catches them; an over-match only ever costs an unlock prompt.
+        private val securityRelay = Regex("(?:^|_)(?:lock|unlock|deadbolt|bolt|alarm|siren|security|arm|armed|disarm|camera|keypad|opener|latch|strike|release|barrier|doorbell)(?:[0-9]+)?(?:_|$)|(?:lock|unlock|deadbolt|alarm|siren|doorbell)[0-9]*$")
+        private val entryRelay = Regex("(?:^|_)(?:door|garage|gate)(?:[0-9]+)?(?:_|$)|(?:door|garage|gate)[0-9]*$")
         private val lamp = Regex("(?:^|_)(?:lights?|lamps?|bulbs?|lighting)$")
 
         private fun protectedRelay(id: String): Boolean {

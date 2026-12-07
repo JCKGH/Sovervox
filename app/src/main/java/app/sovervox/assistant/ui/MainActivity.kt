@@ -627,9 +627,16 @@ private fun SettingsScreen(
             }
             res.onSuccess { cat ->
                 catalog = cat
-                if (cat.visionModels.isNotEmpty() && (cfg.visionModel.isBlank() || cfg.visionModel !in cat.visionModels)) {
-                    cfg = cfg.copy(visionModel = cat.visionModels.first())
-                    ConfigStore.save(ctx, cfg)
+                var updatedCfg = cfg
+                if (cat.chatModels.isNotEmpty() && (updatedCfg.llmModel.isBlank() || updatedCfg.llmModel !in cat.chatModels)) {
+                    updatedCfg = updatedCfg.copy(llmModel = cat.chatModels.first())
+                }
+                if (cat.visionModels.isNotEmpty() && (updatedCfg.visionModel.isBlank() || updatedCfg.visionModel !in cat.visionModels)) {
+                    updatedCfg = updatedCfg.copy(visionModel = cat.visionModels.first())
+                }
+                if (updatedCfg != cfg) {
+                    cfg = updatedCfg
+                    ConfigStore.save(ctx, updatedCfg)
                 }
                 if (showStatus) {
                     llmTestOk = true
@@ -671,8 +678,9 @@ private fun SettingsScreen(
     }
 
     // Automatically populate dropdowns when entering Settings
-    LaunchedEffect(cfg.llmBaseUrl, hasLlmKey) {
-        if (cfg.llmBaseUrl.isNotBlank() && (hasLlmKey || !cfg.llmBaseUrl.contains("venice.ai", ignoreCase = true))) {
+    val savedBaseUrl = remember(statusText) { ConfigStore.load(ctx).llmBaseUrl }
+    LaunchedEffect(savedBaseUrl, hasLlmKey) {
+        if (savedBaseUrl.isNotBlank() && (hasLlmKey || !savedBaseUrl.contains("venice.ai", ignoreCase = true))) {
             refreshCatalog(showStatus = false)
         }
     }
@@ -764,11 +772,22 @@ private fun SettingsScreen(
         OutlinedTextField(
             value = llmKeyInput,
             onValueChange = { llmKeyInput = it },
-            label = { Text(if (hasLlmKey) "API Key (saved in Keystore — paste to replace)" else "API Key") },
+            label = { Text(if (hasLlmKey) "API Key (saved in Keystore — paste to replace)" else "API Key (optional for local servers)") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (hasLlmKey) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = {
+                        SecretStore.delete(ctx, ConfigStore.SECRET_LLM_KEY)
+                        llmKeyInput = ""
+                        statusText = "API key cleared."
+                    },
+                ) { Text("Clear saved API key") }
+            }
+        }
         OutlinedButton(
             onClick = {
                 persist()

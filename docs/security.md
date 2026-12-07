@@ -34,7 +34,7 @@ Calls, SMS, notification replies and high-risk smart-home actions always stop on
 
 ## On the wire
 
-- `network_security_config.xml` forbids cleartext globally; loopback is the only exception.
+- HTTPS is enforced for all public endpoints; `LocalCleartextPolicy` restricts cleartext HTTP strictly to loopback (`127.0.0.1`, `::1`, `localhost`), RFC 1918 private LAN ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Tailscale CGNAT (`100.64.0.0/10`), and IPv6 ULA/link-local addresses verified against the resolved peer IP.
 - No redirect following on any API client, and same-origin verification for CalDAV `href` responses.
 - Every build-time and in-app model download is pinned by URL, byte size and SHA-256.
 

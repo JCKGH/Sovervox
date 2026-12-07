@@ -128,4 +128,31 @@ class OpenAiClientTest {
         assertEquals(listOf("tts-kokoro"), cat.ttsModels)
         assertEquals(listOf("af_heart", "am_michael"), cat.ttsVoicesByModel["tts-kokoro"])
     }
+
+    @Test
+    fun normalizesBaseUrlWhenFullEndpointPathIsPasted() {
+        assertEquals("http://192.168.1.2:8000/v1", OpenAiClient.normalizeBaseUrl("http://192.168.1.2:8000/v1/chat/completions"))
+        assertEquals("http://192.168.1.2:8000/v1", OpenAiClient.normalizeBaseUrl("http://192.168.1.2:8000/v1/chat/completions/"))
+        assertEquals("http://192.168.1.2:8000/v1", OpenAiClient.normalizeBaseUrl("http://192.168.1.2:8000/v1/models"))
+        assertEquals("http://192.168.1.2:8000/v1", OpenAiClient.normalizeBaseUrl("http://192.168.1.2:8000/v1/"))
+    }
+
+    @Test
+    fun fetchesModelsWhenUserPastesChatCompletionsUrl() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"data":[{"id":"lfm3-1.7b-int4"}]}""",
+                ),
+            )
+            val client = OpenAiClient()
+            val cat = client.fetchModelCatalog(server.url("/v1/chat/completions").toString(), null).getOrThrow()
+            assertEquals(listOf("lfm3-1.7b-int4"), cat.chatModels)
+            assertEquals("/v1/models", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

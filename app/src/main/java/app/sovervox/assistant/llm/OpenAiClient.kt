@@ -1,5 +1,6 @@
 package app.sovervox.assistant.llm
 
+import app.sovervox.assistant.security.LocalCleartextPolicy
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -52,7 +53,25 @@ class OpenAiClient(
             .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            .addInterceptor(LocalCleartextPolicy.appInterceptor)
+            .addNetworkInterceptor(LocalCleartextPolicy.networkInterceptor)
             .build()
+
+        /**
+         * Normalizes a user-configured OpenAI-compatible base URL: trims whitespace and trailing
+         * slashes, and strips a pasted `/chat/completions` or `/models` endpoint suffix so both
+         * `.../v1` and `.../v1/chat/completions` resolve cleanly against `/chat/completions` and
+         * `/models`.
+         */
+        internal fun normalizeBaseUrl(raw: String): String {
+            var clean = raw.trim().trimEnd('/')
+            for (suffix in listOf("/chat/completions", "/models")) {
+                if (clean.endsWith(suffix, ignoreCase = true)) {
+                    clean = clean.dropLast(suffix.length).trimEnd('/')
+                }
+            }
+            return clean
+        }
 
         internal fun buildRequestJson(
             model: String,
@@ -152,8 +171,8 @@ class OpenAiClient(
         disableThinking: Boolean,
         enableVeniceWebSearch: Boolean,
     ): LlmTurnResult {
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val url = "$cleanBase/chat/completions"
         val isVenice = cleanBase.contains("venice.ai", ignoreCase = true)
 
         val payload = buildRequestJson(
@@ -199,7 +218,7 @@ class OpenAiClient(
      * and TTS dropdown lists.
      */
     fun fetchModelCatalog(baseUrl: String, apiKey: String?): Result<ModelCatalog> {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         val isVenice = cleanBase.contains("venice.ai", ignoreCase = true)
         val url = if (isVenice) "$cleanBase/models?type=all" else "$cleanBase/models"
         val reqBuilder = Request.Builder().url(url).get().header("Accept", "application/json")

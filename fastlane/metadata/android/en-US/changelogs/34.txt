@@ -1,0 +1,4 @@
+- Fixed voice-confirmation negation handling so phrases like "no, don't send it" decline instead of approving.
+- Allowed plain HTTP for private LAN and Tailscale servers (OlliteRT, Ollama, llama.cpp) while keeping public endpoints HTTPS-only.
+- Auto-stripped pasted /chat/completions or /models suffixes from API Base URL, auto-selected the first returned chat model, and added a Clear saved API key button.
+- Tightened lock-screen matching for concatenated Home Assistant entry-relay names (e.g., switch.frontdoor) and gated extra diagnostic logs behind debug builds.

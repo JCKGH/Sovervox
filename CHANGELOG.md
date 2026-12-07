@@ -2,6 +2,20 @@
 
 All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versionCode` increases monotonically.
 
+## 0.9.5 — 2026-12-07
+
+### Fixed
+- **Voice confirmation no longer approves negated refusals.** Declines are now checked before approvals, action verbs (`send`, `call`) are removed from the approve pattern, and dropped-apostrophe STT forms (`dont`) are handled — so *"no, don't send it"* or *"don't call her"* declines instead of confirming. (Thanks to `@jordanurbs` in PR #2.)
+- **Local LAN and Tailscale HTTP servers can now connect.** Previously `network_security_config.xml` blocked cleartext HTTP to private LAN/Tailscale IPs (e.g., OlliteRT, Ollama, llama.cpp on `192.168.x.x`). `LocalCleartextPolicy` now allows HTTP strictly to loopback, RFC 1918 LAN (`10/8`, `172.16/12`, `192.168/16`), Tailscale CGNAT (`100.64/10`), and IPv6 ULA/link-local addresses verified against the resolved peer IP, while keeping all public traffic HTTPS-only. (Thanks to `@bi4key` in Issue #1.)
+- **Pasting a full OpenAI endpoint URL works cleanly.** Trailing `/chat/completions` and `/models` suffixes are stripped automatically when resolving both chat and model-catalog requests, and connecting to a new server auto-selects the first available chat model if the saved one isn't in its catalog.
+
+### Added
+- **Clear saved API key** action in Settings → AI Provider for switching to unauthenticated local servers.
+
+### Security
+- Concatenated Home Assistant entry-relay entity names (such as `switch.frontdoor`, `switch.backdoor`, `switch.garagedoor`) now stay behind lock-screen unlock just like `switch.garage_door`, while `..._lights` stays everyday.
+- Gated remaining `Log.w`/`Log.i` calls that can carry provider error bodies or voiceprint scores behind `BuildConfig.DEBUG`.
+
 ## 0.9.4 — 2026-12-03
 
 ### Added

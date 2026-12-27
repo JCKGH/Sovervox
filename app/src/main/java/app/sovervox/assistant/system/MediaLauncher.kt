@@ -373,24 +373,33 @@ object MediaLauncher {
                     controller.play()
                 }
             }
-            // Wait up to ~3s for the remote player to actually begin buffering/playing.
+            // Wait up to ~5s for the remote player to actually start playing, keeping this
+            // controller bound the whole time. Releasing on the first STATE_BUFFERING poll is too
+            // early for a service that resolves the request asynchronously: a Media3 service with
+            // no controller left and nothing playing yet is torn down by the system, taking the
+            // play that was about to start with it (Nori reads the library for the search query,
+            // about 1-2s on a cold start, and ended its PlaybackService right as playback began).
             // Note: checking `currentMediaItem != null` alone caused false positives on stale items
             // when a search returned 0 results (e.g. AntennaPod kept its old item and stayed STATE_IDLE).
             var started = false
-            for (i in 0 until 12) {
+            var wasStarting = false
+            for (i in 0 until 20) {
                 kotlinx.coroutines.delay(250)
-                val active = withContext(Dispatchers.Main.immediate) {
+                val (playing, starting) = withContext(Dispatchers.Main.immediate) {
                     val ps = controller.playbackState
-                    controller.isPlaying ||
-                        ps == androidx.media3.common.Player.STATE_BUFFERING ||
+                    val playing = controller.isPlaying
+                    val starting = ps == androidx.media3.common.Player.STATE_BUFFERING ||
                         (ps == androidx.media3.common.Player.STATE_READY && controller.playWhenReady)
+                    playing to starting
                 }
-                if (active) {
+                if (playing) {
                     started = true
                     break
                 }
+                if (starting) wasStarting = true
             }
-            started
+            // A slow stream still buffering when the window closes counts as started, as before.
+            started || wasStarting
         } catch (_: Throwable) {
             false
         } finally {

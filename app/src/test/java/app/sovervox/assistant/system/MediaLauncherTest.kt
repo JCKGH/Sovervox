@@ -157,4 +157,20 @@ class MediaLauncherTest {
         assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_ENDED, playWhenReady = false))
         assertTrue(!gate.result())
     }
+
+    @Test
+    fun legacyAudioServicePlayersPreferPlayFromSearchIntent() {
+        // Finamp (com.unicornsonlsd.finamp / com.jtech.finamp) exposes only the legacy browser
+        // service + a MEDIA_PLAY_FROM_SEARCH activity, so search must take that path.
+        assertTrue(
+            MediaLauncher.prefersPlayFromSearchForSearch(
+                serviceAction = "android.media.browse.MediaBrowserService",
+                canPlayFromSearch = true,
+            ),
+        )
+        assertTrue(!MediaLauncher.prefersPlayFromSearchForSearch("android.media.browse.MediaBrowserService", false))
+        assertTrue(!MediaLauncher.prefersPlayFromSearchForSearch("androidx.media3.session.MediaLibraryService", true))
+        assertTrue(!MediaLauncher.prefersPlayFromSearchForSearch("androidx.media3.session.MediaSessionService", true))
+        assertTrue(!MediaLauncher.prefersPlayFromSearchForSearch(null, true))
+    }
 }

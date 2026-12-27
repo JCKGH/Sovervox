@@ -52,10 +52,11 @@ object MediaLauncher {
     private const val FOCUS_PODCAST = "vnd.android.cursor.item/podcast"
 
     /** Media3 / MediaBrowser service actions, in the order we prefer to bind them. */
+    private const val LEGACY_BROWSER_SERVICE_ACTION = "android.media.browse.MediaBrowserService"
     private val MEDIA_SERVICE_ACTIONS = listOf(
         "androidx.media3.session.MediaLibraryService",
         "androidx.media3.session.MediaSessionService",
-        "android.media.browse.MediaBrowserService",
+        LEGACY_BROWSER_SERVICE_ACTION,
     )
 
     private const val CONTROLLER_TIMEOUT_MS = 3_000L
@@ -120,13 +121,19 @@ object MediaLauncher {
 
         // Try Media3 / MediaBrowser search first when the player exposes a MediaSessionService
         // (Apple Music exposes MediaPlaybackService which supports RequestMetadata searchQuery
-        // cleanly without the UI Search-tab spinner bug).
+        // cleanly without the UI Search-tab spinner bug). Legacy audio_service apps such as Finamp
+        // implement search+play through MEDIA_PLAY_FROM_SEARCH instead; a legacy MediaController
+        // cannot carry a MediaItem searchQuery (and would either keep the old track or time out).
         if (cleanQuery.isNotEmpty()) {
-            if (playViaController(ctx, pkg, cleanQuery, artist, album, title, focusType)) {
+            val preferSearchIntent = prefersPlayFromSearch(ctx, pkg)
+            if (!preferSearchIntent && playViaController(ctx, pkg, cleanQuery, artist, album, title, focusType)) {
                 return@runCatching "Playing $target on $label."
             }
             if (launchPlayFromSearch(ctx, pkg, cleanQuery, artist, album, title, focusType, launch)) {
                 return@runCatching "Opened $label to play $target."
+            }
+            if (preferSearchIntent && playViaController(ctx, pkg, cleanQuery, artist, album, title, focusType)) {
+                return@runCatching "Playing $target on $label."
             }
         } else {
             // "Play music": resume inside the app first so we don't yank it to the foreground.
@@ -621,7 +628,28 @@ object MediaLauncher {
         }
     }
 
-    private fun findMediaService(ctx: Context, pkg: String): ComponentName? {
+    /**
+     * Legacy `audio_service` apps (Finamp) expose only `android.media.browse.MediaBrowserService`
+     * plus a `MEDIA_PLAY_FROM_SEARCH` activity. For those, the activity intent is the supported
+     * search-and-play contract; a Media3 controller cannot pass RequestMetadata.searchQuery over
+     * the legacy bridge.
+     */
+    internal fun prefersPlayFromSearchForSearch(serviceAction: String?, canPlayFromSearch: Boolean): Boolean =
+        serviceAction == LEGACY_BROWSER_SERVICE_ACTION && canPlayFromSearch
+
+    private fun prefersPlayFromSearch(ctx: Context, pkg: String): Boolean {
+        val action = findMediaServiceAction(ctx, pkg) ?: return false
+        val canPlayFromSearch = runCatching {
+            Intent(ACTION_PLAY_FROM_SEARCH).setPackage(pkg).resolveActivity(ctx.packageManager) != null
+        }.getOrDefault(false)
+        return prefersPlayFromSearchForSearch(action, canPlayFromSearch)
+    }
+
+    private fun findMediaService(ctx: Context, pkg: String): ComponentName? = findMediaServiceEntry(ctx, pkg)?.second
+
+    private fun findMediaServiceAction(ctx: Context, pkg: String): String? = findMediaServiceEntry(ctx, pkg)?.first
+
+    private fun findMediaServiceEntry(ctx: Context, pkg: String): Pair<String, ComponentName>? {
         val pm = ctx.packageManager
         for (action in MEDIA_SERVICE_ACTIONS) {
             val resolved = runCatching {
@@ -629,7 +657,7 @@ object MediaLauncher {
             }.getOrDefault(emptyList()).firstOrNull() ?: continue
             val info = resolved.serviceInfo
             if (!info.exported) continue
-            return ComponentName(info.packageName, info.name)
+            return action to ComponentName(info.packageName, info.name)
         }
         return null
     }

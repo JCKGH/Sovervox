@@ -17,6 +17,8 @@ import kotlin.math.sqrt
 class SpeakerVerifier(private val ctx: Context) {
     companion object {
         const val SECRET_VOICEPRINT = "owner_voiceprint_embedding"
+        /** Similarity below which a multi-second capture is clearly background/non-owner sound. */
+        const val BACKGROUND_NOISE_REJECT = 0.12f
         private const val SAMPLE_RATE = 16_000
         private const val MIN_SAMPLES = SAMPLE_RATE / 2 // 0.5s minimum
     }

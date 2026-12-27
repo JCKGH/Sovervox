@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.util.Log
 import androidx.core.content.ContextCompat
 import app.sovervox.assistant.config.SovervoxConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
@@ -39,6 +40,8 @@ class SpeechEngine(
 ) {
     companion object {
         private const val SAMPLE_RATE = 16_000
+        private const val OWNER_CHECK_AFTER_MS = 3_000L
+        private const val OWNER_RECHECK_MS = 2_000L
         private val WAV_MEDIA = "audio/wav".toMediaType()
 
         internal fun pcmToWav(pcm: ByteArray, sampleRate: Int = SAMPLE_RATE): ByteArray {
@@ -85,6 +88,11 @@ class SpeechEngine(
      * Records 16kHz PCM audio using Silero VAD (same neural speech detector as Robot) so normal pauses
      * mid-sentence or soft-spoken syllables never cut you off early. Falls back to adaptive RMS only if
      * Silero VAD cannot load.
+     *
+     * Endpointing is delegated to [SpeechEndpointTracker]: steady road/room noise is learned as a
+     * floor and energy only extends speech for a short grace window. [ownerVoiceCheck], when supplied
+     * (owner voiceprint enrolled + enabled), also rejects a long non-owner/noise segment so a car
+     * cabin cannot hold the turn open until max duration.
      */
     @SuppressLint("MissingPermission")
     fun recordUntilSilence(
@@ -93,6 +101,7 @@ class SpeechEngine(
         noSpeechTimeoutMs: Long = 7_500L,
         /** Audio shorter than this is not counted as the start of speech (the ready chime). */
         speechGuardMs: Long = 0L,
+        ownerVoiceCheck: ((FloatArray) -> Boolean)? = null,
         onAmplitude: (Float) -> Unit = {},
     ): ByteArray? {
         if (!hasRecordPermission()) return null
@@ -122,7 +131,7 @@ class SpeechEngine(
                 VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = "vad/silero_vad.onnx",
-                        threshold = 0.42f,
+                        threshold = 0.50f,
                         minSilenceDuration = 0.25f,
                         minSpeechDuration = 0.20f,
                         windowSize = frameSize,
@@ -139,9 +148,11 @@ class SpeechEngine(
         val floatBuf = FloatArray(frameSize)
         val byteBuf = ByteArray(frameSize * 2)
         val startMs = System.currentTimeMillis()
-        var heardSpeech = false
-        var lastSpeechMs = startMs
-        var noiseFloor = 180f
+        val tracker = SpeechEndpointTracker(silenceStopMs, noSpeechTimeoutMs, speechGuardMs)
+        tracker.start(startMs)
+        val ownerRing = ownerVoiceCheck?.let { FloatRingBuffer(SAMPLE_RATE * 2) }
+        var lastOwnerCheckMs = startMs
+        var ownerRejected = false
 
         try {
             recorder.startRecording()
@@ -164,33 +175,39 @@ class SpeechEngine(
                 val rms = sqrt(sumSq / read).toFloat()
                 onAmplitude((rms / 6500f).coerceIn(0f, 1f))
 
-                val isSpeech = if (vad != null && read == frameSize) {
+                val detected = if (vad != null && read == frameSize) {
                     vad.acceptWaveform(floatBuf)
-                    val detected = vad.isSpeechDetected()
+                    val d = vad.isSpeechDetected()
                     while (!vad.empty()) vad.pop()
-                    // Also count clear energy above adaptive noise floor so soft trailing syllables keep speech alive
-                    detected || (heardSpeech && rms > maxOf(noiseFloor * 1.8f, 260f))
+                    d
                 } else {
-                    if (!heardSpeech) noiseFloor = (noiseFloor * 0.92f + rms * 0.08f).coerceIn(100f, 900f)
-                    rms > maxOf(noiseFloor * 2.2f, 320f)
+                    rms > maxOf(tracker.noiseFloor * 2.2f, 320f)
                 }
+                if (ownerRing != null && read == frameSize) ownerRing.push(floatBuf)
 
-                if (!isSpeech && !heardSpeech) {
-                    noiseFloor = (noiseFloor * 0.92f + rms * 0.08f).coerceIn(100f, 900f)
-                }
+                val verdict = tracker.onFrame(now, rms, detected)
 
-                if (isSpeech) {
-                    // The ready chime is a tone, not the user: it must not start the silence
-                    // countdown, or the turn would close 2s after the beep while they draw breath.
-                    if (now - startMs >= speechGuardMs) {
-                        heardSpeech = true
-                        lastSpeechMs = now
+                // A steady road roar can keep a permissive VAD (or an enclosing speaker) "speaking"
+                // well after the user stops. With the owner voiceprint enrolled, reject a long capture
+                // whose recent window clearly is not the owner; this is a last-resort brake, not a
+                // gate on normal short commands (which never reach the owner-check time).
+                if (ownerVoiceCheck != null && tracker.heardSpeech &&
+                    verdict == SpeechEndpointTracker.Verdict.SPEECH &&
+                    now - startMs >= OWNER_CHECK_AFTER_MS &&
+                    now - lastOwnerCheckMs >= OWNER_RECHECK_MS
+                ) {
+                    lastOwnerCheckMs = now
+                    val window = ownerRing?.snapshot()
+                    if (window != null && window.size >= SAMPLE_RATE / 2 && !ownerVoiceCheck(window)) {
+                        Log.i("SovervoxSpeech", "Ending capture: recent audio is not the owner (${now - startMs} ms)")
+                        ownerRejected = true
+                        break
                     }
-                } else if (heardSpeech && (now - lastSpeechMs) >= silenceStopMs) {
-                    break
-                } else if (!heardSpeech && (now - startMs) >= noSpeechTimeoutMs) {
-                    break
                 }
+
+                if (verdict == SpeechEndpointTracker.Verdict.STOP_SILENCE ||
+                    verdict == SpeechEndpointTracker.Verdict.STOP_NO_SPEECH
+                ) break
             }
         } finally {
             runCatching { recorder.stop() }
@@ -199,6 +216,7 @@ class SpeechEngine(
             onAmplitude(0f)
         }
 
+        if (ownerRejected) return null
         val raw = pcmOut.toByteArray()
         if (raw.size < SAMPLE_RATE / 2) return null // < 0.25s
         return pcmToWav(raw)

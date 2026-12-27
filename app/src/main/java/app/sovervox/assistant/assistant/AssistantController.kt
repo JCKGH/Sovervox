@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Base64
+import android.util.Log
 import app.sovervox.assistant.config.ConfigStore
 import app.sovervox.assistant.config.SecretStore
 import app.sovervox.assistant.config.SovervoxConfig
@@ -611,6 +612,25 @@ class AssistantController(
         gate.complete(approved)
     }
 
+    /**
+     * Last-resort brake for a noisy cabin: if the owner voiceprint is enrolled and enabled, the
+     * recorder can reject a long segment that is clearly just road noise / someone else. Normal
+     * short commands finish before the check window and are never gated by it.
+     */
+    private fun ownerNoiseCheck(cfg: SovervoxConfig): ((FloatArray) -> Boolean)? {
+        if (!cfg.speakerVerificationEnabled || !speakerVerifier.isEnrolled() || !speakerVerifier.isModelReady()) {
+            return null
+        }
+        return { samples ->
+            val (ok, score) = speakerVerifier.verifySamples(
+                samples,
+                threshold = SpeakerVerifier.BACKGROUND_NOISE_REJECT,
+            )
+            Log.i("SovervoxSpeech", "Owner check during capture: ok=$ok score=${"%.3f".format(score)} samples=${samples.size}")
+            ok
+        }
+    }
+
     fun startVoiceTurn() {
         if (_state.value.listening) {
             speech.stopRecording()
@@ -646,6 +666,7 @@ class AssistantController(
                     speech.recordUntilSilence(
                         silenceStopMs = cfg.silenceStopMs,
                         speechGuardMs = 260L,
+                        ownerVoiceCheck = ownerNoiseCheck(cfg),
                     ) { amp ->
                         // The first amplitude frame means the recorder is genuinely live, so the
                         // "ready" chime can never fire into a dead microphone.
@@ -1834,7 +1855,11 @@ class AssistantController(
                     }
                     if (!current()) return@launch
                     _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(listening = true, statusLine = "Say 'yes' or 'cancel'…") else it }
-                    val wav = speech.recordUntilSilence(maxDurationMs = 6_000L, silenceStopMs = 1_200L)
+                    val wav = speech.recordUntilSilence(
+                        maxDurationMs = 6_000L,
+                        silenceStopMs = 1_200L,
+                        ownerVoiceCheck = ownerNoiseCheck(cfg),
+                    )
                     _state.update { if (it.pendingConfirmation?.id == card.id) it.copy(listening = false) else it }
                     if (wav != null && gate.isActive) {
                         val txt = speech.transcribe(cfg, apiKey, wav).getOrNull()

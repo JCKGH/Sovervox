@@ -198,10 +198,14 @@ class SpeechEngine(
                 ) {
                     lastOwnerCheckMs = now
                     val window = ownerRing?.snapshot()
-                    if (window != null && window.size >= SAMPLE_RATE / 2 && !ownerVoiceCheck(window)) {
-                        Log.i("SovervoxSpeech", "Ending capture: recent audio is not the owner (${now - startMs} ms)")
-                        ownerRejected = true
-                        break
+                    if (window != null && window.size >= SAMPLE_RATE / 2) {
+                        if (ownerVoiceCheck(window)) {
+                            tracker.confirmOwner(now)
+                        } else {
+                            Log.i("SovervoxSpeech", "Ending capture: recent audio is not the owner (${now - startMs} ms)")
+                            ownerRejected = true
+                            break
+                        }
                     }
                 }
 

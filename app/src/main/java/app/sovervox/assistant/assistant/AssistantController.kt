@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import app.sovervox.assistant.BuildConfig
 import app.sovervox.assistant.config.ConfigStore
 import app.sovervox.assistant.config.SecretStore
 import app.sovervox.assistant.config.SovervoxConfig
@@ -626,7 +627,9 @@ class AssistantController(
                 samples,
                 threshold = SpeakerVerifier.BACKGROUND_NOISE_REJECT,
             )
-            Log.i("SovervoxSpeech", "Owner check during capture: ok=$ok score=${"%.3f".format(score)} samples=${samples.size}")
+            if (BuildConfig.DEBUG) {
+                Log.i("SovervoxSpeech", "Owner check during capture: ok=$ok score=${"%.3f".format(score)} samples=${samples.size}")
+            }
             ok
         }
     }

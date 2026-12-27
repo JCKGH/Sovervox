@@ -19,12 +19,15 @@ internal class SpeechEndpointTracker(
 ) {
     companion object {
         const val MIN_FLOOR = 70f
-        const val MAX_FLOOR = 3_000f
+        const val MAX_FLOOR = 12_000f
         const val ENERGY_GRACE_MS = 450L
         const val ENERGY_FACTOR = 1.8f
         const val ENERGY_MIN_RMS = 260f
         const val VAD_FLOOR_FACTOR = 1.15f
         const val VAD_MIN_RMS = 110f
+        /** Below this level the VAD is trusted directly; a room floor must never gate quiet speech. */
+        const val QUIET_SPEECH_RMS = 700f
+        const val OWNER_CONFIRM_MS = 4_000L
 
         private const val FLOOR_DOWN_RATE = 0.20f
         private const val FLOOR_STEADY_RATE = 0.12f
@@ -43,29 +46,47 @@ internal class SpeechEndpointTracker(
     private var startMs = 0L
     private var lastSpeechMs = 0L
     private var lastVadSpeechMs = Long.MIN_VALUE / 2
+    private var ownerConfirmedUntilMs = Long.MIN_VALUE / 2
 
     fun start(nowMs: Long) {
         startMs = nowMs
         lastSpeechMs = nowMs
         lastVadSpeechMs = Long.MIN_VALUE / 2
+        ownerConfirmedUntilMs = Long.MIN_VALUE / 2
         heardSpeech = false
         noiseFloor = 180f
     }
 
+    /** A recent owner-voiceprint match means the VAD/floor must not cut this real speech off. */
+    fun confirmOwner(nowMs: Long) {
+        ownerConfirmedUntilMs = nowMs + OWNER_CONFIRM_MS
+    }
+
     fun onFrame(nowMs: Long, rms: Float, vadDetected: Boolean): Verdict {
+        val ownerConfirmed = nowMs <= ownerConfirmedUntilMs
         // Keep learning the road/room floor after speech starts. A steady level (including one the
         // VAD mistakes for speech) is treated as background; speech frames only nudge the floor
-        // slowly so a voice cannot drag it up under itself.
+        // slowly so a voice cannot drag it up under itself. Owner-confirmed speech never raises it.
         val floorRate = when {
             rms < noiseFloor -> FLOOR_DOWN_RATE
+            ownerConfirmed -> 0f
             rms <= noiseFloor * STEADY_NOISE_RATIO -> FLOOR_STEADY_RATE
             !vadDetected -> FLOOR_QUIET_RATE
             else -> FLOOR_VAD_SPEECH_RATE
         }
-        noiseFloor = (noiseFloor * (1f - floorRate) + rms * floorRate)
-            .coerceIn(MIN_FLOOR, MAX_FLOOR)
+        if (floorRate > 0f) {
+            noiseFloor = (noiseFloor * (1f - floorRate) + rms * floorRate)
+                .coerceIn(MIN_FLOOR, MAX_FLOOR)
+        }
 
-        val vadSpeech = vadDetected && rms >= maxOf(noiseFloor * VAD_FLOOR_FACTOR, VAD_MIN_RMS)
+        // Quiet speech must never be gated away by a floor that rises to meet it. The floor gate is
+        // only for loud, sustained VAD-positive sound that could be a road roar misclassified as
+        // speech; owner-confirmed speech bypasses it too.
+        val vadSpeech = vadDetected && (
+            ownerConfirmed ||
+                rms <= QUIET_SPEECH_RMS ||
+                rms >= maxOf(noiseFloor * VAD_FLOOR_FACTOR, VAD_MIN_RMS)
+            )
         val energyGrace = heardSpeech &&
             (nowMs - lastVadSpeechMs) <= ENERGY_GRACE_MS &&
             rms >= maxOf(noiseFloor * ENERGY_FACTOR, ENERGY_MIN_RMS)

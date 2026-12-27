@@ -147,6 +147,27 @@ class MediaLauncherTest {
         assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_READY, playWhenReady = true))
         assertTrue(gate.result())
         assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_READY, playWhenReady = false))
+        assertTrue("paused after READY must not count as started", !gate.result())
+    }
+
+    @Test
+    fun playbackGateClearsAnEarlyStartWhenTheRequestFails() {
+        val gate = MediaLauncher.PlaybackStartGate()
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_BUFFERING, playWhenReady = true))
+        assertTrue(gate.result())
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_IDLE, playWhenReady = false))
+        assertTrue("buffering then IDLE must not count as started", !gate.result())
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_BUFFERING, playWhenReady = true))
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_ENDED, playWhenReady = false))
+        assertTrue("buffering then ENDED must not count as started", !gate.result())
+    }
+
+    @Test
+    fun playbackGateStillAcceptsASlowStreamThatIsBufferingAtTheDeadline() {
+        val gate = MediaLauncher.PlaybackStartGate()
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_IDLE, playWhenReady = true))
+        assertTrue(!gate.result())
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_BUFFERING, playWhenReady = true))
         assertTrue(gate.result())
     }
 

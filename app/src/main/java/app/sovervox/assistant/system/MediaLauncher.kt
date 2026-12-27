@@ -342,21 +342,19 @@ object MediaLauncher {
     }
 
     /**
-     * Remembers whether the remote player ever admitted it was starting (buffering or ready with
-     * playWhenReady) while polling for real playback. [poll] returns true only once the player is
-     * genuinely playing; [result] preserves the old success semantics for slow streams that are
-     * still buffering when the wait window closes.
+     * Polls remote playback state. [poll] returns true only once the player is genuinely playing.
+     * [result] preserves the old success semantics for slow streams that are still buffering or
+     * ready-and-queued when the wait window closes, but does NOT latch: a search that reports an
+     * early BUFFERING/READY probe and then fails to IDLE, ENDED or paused must report failure so
+     * the caller can fall back instead of claiming playback started.
      */
     internal class PlaybackStartGate {
         private var wasStarting = false
 
         fun poll(isPlaying: Boolean, playbackState: Int, playWhenReady: Boolean): Boolean {
             if (isPlaying) return true
-            if (playbackState == androidx.media3.common.Player.STATE_BUFFERING ||
+            wasStarting = playbackState == androidx.media3.common.Player.STATE_BUFFERING ||
                 (playbackState == androidx.media3.common.Player.STATE_READY && playWhenReady)
-            ) {
-                wasStarting = true
-            }
             return false
         }
 
@@ -565,16 +563,35 @@ object MediaLauncher {
         val future: ListenableFuture<MediaBrowser> = withContext(Dispatchers.Main.immediate) {
             MediaBrowser.Builder(ctx, token).buildAsync()
         }
+        return awaitBuilt(ctx, future) { runCatching { it.release() } }
+    }
+
+    /**
+     * Awaits a Media3 builder future without leaking the late result. A timeout/cancellation cancels
+     * the future; if the browser/controller still completes afterwards its listener releases it.
+     */
+    private suspend fun <T> awaitBuilt(
+        ctx: Context,
+        future: ListenableFuture<T>,
+        release: (T) -> Unit,
+    ): T? {
         return try {
             withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
-                suspendCancellableCoroutine { cont ->
+                suspendCancellableCoroutine<T?> { cont ->
                     future.addListener(
                         {
-                            val b = runCatching { future.get() }.getOrNull()
-                            if (cont.isActive) cont.resume(b)
+                            val instance = runCatching { future.get() }.getOrNull()
+                            if (instance == null) {
+                                if (cont.isActive) cont.resume(null)
+                            } else if (cont.isActive) {
+                                cont.resume(instance) { _, _, _ -> runCatching { release(instance) } }
+                            } else {
+                                runCatching { release(instance) }
+                            }
                         },
                         ContextCompat.getMainExecutor(ctx),
                     )
+                    cont.invokeOnCancellation { runCatching { future.cancel(true) } }
                 }
             }
         } catch (_: Throwable) {
@@ -611,21 +628,7 @@ object MediaLauncher {
         val future: ListenableFuture<MediaController> = withContext(Dispatchers.Main.immediate) {
             MediaController.Builder(ctx, token).buildAsync()
         }
-        return try {
-            withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
-                suspendCancellableCoroutine { cont ->
-                    future.addListener(
-                        {
-                            val controller = runCatching { future.get() }.getOrNull()
-                            if (cont.isActive) cont.resume(controller)
-                        },
-                        ContextCompat.getMainExecutor(ctx),
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-            null
-        }
+        return awaitBuilt(ctx, future) { runCatching { it.release() } }
     }
 
     /**

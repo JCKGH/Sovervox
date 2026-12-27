@@ -77,6 +77,52 @@ class SpeechEndpointTrackerTest {
     }
 
     @Test
+    fun `sustained quiet speech is not gated away by the noise floor`() {
+        for (rms in listOf(200f, 250f, 300f, 600f)) {
+            val t = tracker()
+            t.start(0L)
+            var last = SpeechEndpointTracker.Verdict.CONTINUE
+            var now = 0L
+            while (now < 15_000L) {
+                now += frameMs
+                last = t.onFrame(now, rms, vadDetected = true)
+                assertTrue("quiet speech at rms=$rms stopped at ${now}ms: $last",
+                    last != SpeechEndpointTracker.Verdict.STOP_SILENCE &&
+                        last != SpeechEndpointTracker.Verdict.STOP_NO_SPEECH)
+            }
+            assertTrue("quiet speech at rms=$rms never registered", t.heardSpeech)
+            assertEquals(SpeechEndpointTracker.Verdict.SPEECH, last)
+        }
+    }
+
+    @Test
+    fun `loud stubborn VAD noise ends before the hard duration cap`() {
+        for (rms in listOf(1_200f, 3_500f, 4_000f)) {
+            val t = tracker()
+            t.start(0L)
+            val stopped = run(t, 0L, 20_000L, rms = rms, vad = true)
+            assertTrue("loud VAD noise at rms=$rms never ended", stopped != null)
+            assertTrue("loud VAD noise at rms=$rms held on to ${stopped!!.first} ms", stopped.first < 14_000L)
+        }
+    }
+
+    @Test
+    fun `owner-confirmed loud speech is not cut off by the floor`() {
+        val t = tracker()
+        t.start(0L)
+        assertTrue(run(t, 0L, 3_000L, rms = 3_000f, vad = true) == null)
+        // The recorder re-checks the owner every 2 s and refreshes the confirmation window.
+        var now = 3_000L
+        while (now < 15_000L) {
+            t.confirmOwner(now)
+            assertTrue("owner-confirmed speech was cut at ${now}ms",
+                run(t, now, 2_000L, rms = 3_000f, vad = true) == null)
+            now += 2_000L
+        }
+        assertTrue(t.heardSpeech)
+    }
+
+    @Test
     fun `a soft trailing syllable is kept for the short grace window only`() {
         val t = tracker(silenceStopMs = 1_200L)
         t.start(0L)

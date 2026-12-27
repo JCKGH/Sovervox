@@ -1,0 +1,3 @@
+- Voice turns now finish reliably in a noisy car: steady road noise no longer keeps the mic open after you stop speaking; quiet and owner-confirmed speech are still trusted so long commands are not cut off.
+- Finamp music requests use its search-and-play path; blank play/resume still uses its media service.
+- Media playback waits for players that resolve tracks asynchronously (such as Nori), cleans up cancelled/timed-out connections, and does not report success when a request falls back to idle, ended, or paused.

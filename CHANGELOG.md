@@ -2,11 +2,16 @@
 
 All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versionCode` increases monotonically.
 
+## 0.9.7 — 2026-12-27
+
+### Fixed
+- Voice turns now finish reliably in a noisy car: steady road noise no longer keeps the microphone open after you stop speaking. Endpointing learns the cabin noise floor continuously, limits energy-only trailing speech to a short grace window, and — when the owner voiceprint is enabled — drops a long segment that is clearly background or another voice. Quiet and owner-confirmed speech are still trusted directly, so long commands are not cut off.
+- Finamp requests use its search-and-play path (`MEDIA_PLAY_FROM_SEARCH`) instead of a legacy media controller it cannot carry, and blank playback/resume still uses its media service.
+- Media playback requests stay connected until the player actually starts (or its attempt fails), fixing search-and-play apps that resolve tracks asynchronously (such as Nori), releasing controllers/browsers that complete after a timeout or cancellation, and no longer treating a request that falls back to idle/ended/paused as started.
+
 ## 0.9.6 — 2026-12-27
 
 ### Fixed
-- Voice turns now finish reliably in a noisy car: steady road noise no longer keeps the microphone open after you stop speaking. Endpointing learns the cabin noise floor continuously, limits energy-only trailing speech to a short grace window, and — when the owner voiceprint is enabled — drops a long segment that is clearly background or another voice.
-- Finamp requests use its search-and-play path (`MEDIA_PLAY_FROM_SEARCH`) instead of a legacy media controller it cannot carry, and blank playback/resume still uses its media service.
 - Bluetooth headset and car voice buttons (`ACTION_VOICE_COMMAND` / `ACTION_ASSIST`) now open the floating popup instead of the full app, while keeping any existing "always use Sovervox" choice for those buttons across updates. Sessions started that way speak replies and play the ready chime even when the phone is locked.
 - Chime and spoken replies prefer the connected Bluetooth headset/car output, and the wake listener keeps its capture on the phone's built-in microphone so a connected car/headset cannot take over the recorder route (which broke wake detection and A2DP on older car units).
 - **`navigate_to` now honors your default maps app.** System default is the default instead of HERE WeGo, legacy configs with the old implicit HERE WeGo default migrate to System default once, selecting maps in Settings is remembered from then on, and Google Maps gets its turn-by-turn `google.navigation:` intent. The tool description and prompt no longer push HERE WeGo. (Thanks to `@jessemcdowell` in #3.)

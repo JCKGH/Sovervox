@@ -13,7 +13,9 @@ import androidx.media3.session.MediaBrowser
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -421,10 +423,16 @@ object MediaLauncher {
             }
             // A slow stream still buffering when the window closes counts as started, as before.
             started || gate.result()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             false
         } finally {
-            withContext(Dispatchers.Main.immediate) { runCatching { controller.release() } }
+            // Release even when the caller cancelled the turn (e.g. user tapped Stop): a plain
+            // withContext here would be skipped by cancellation and leak the controller binding.
+            withContext(Dispatchers.Main.immediate + NonCancellable) {
+                runCatching { controller.release() }
+            }
         }
     }
 
@@ -487,22 +495,33 @@ object MediaLauncher {
                 browser.prepare()
                 browser.play()
             }
-            // Wait up to 3.5s for playback to actually start
-            for (i in 0 until 14) {
+            // Wait up to ~5s for playback to actually start, keeping the browser bound meanwhile
+            // (same Media3 service-teardown race as playViaController).
+            val gate = PlaybackStartGate()
+            var started = false
+            for (i in 0 until 20) {
                 kotlinx.coroutines.delay(250)
                 val playing = withContext(Dispatchers.Main.immediate) {
-                    val ps = browser.playbackState
-                    browser.isPlaying ||
-                        ps == androidx.media3.common.Player.STATE_BUFFERING ||
-                        (ps == androidx.media3.common.Player.STATE_READY && browser.playWhenReady)
+                    gate.poll(
+                        isPlaying = browser.isPlaying,
+                        playbackState = browser.playbackState,
+                        playWhenReady = browser.playWhenReady,
+                    )
                 }
-                if (playing) return targetLabel ?: query
+                if (playing) {
+                    started = true
+                    break
+                }
             }
-            null
+            if (started || gate.result()) targetLabel ?: query else null
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             null
         } finally {
-            withContext(Dispatchers.Main.immediate) { runCatching { browser.release() } }
+            withContext(Dispatchers.Main.immediate + NonCancellable) {
+                runCatching { browser.release() }
+            }
         }
     }
 

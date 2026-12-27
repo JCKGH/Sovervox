@@ -132,4 +132,29 @@ class MediaLauncherTest {
         assertTrue(MediaLauncher.scorePodcastTitle(tokens, "The Joe Rogan Experience") >= 90)
         assertEquals(0, MediaLauncher.scorePodcastTitle(tokens, "Hardcore History"))
     }
+
+    @Test
+    fun playbackGateKeepsWaitingThroughBufferingUntilActuallyPlaying() {
+        val gate = MediaLauncher.PlaybackStartGate()
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_BUFFERING, playWhenReady = true))
+        assertTrue("buffering still counts as started after the wait window", gate.result())
+        assertTrue(gate.poll(isPlaying = true, playbackState = androidx.media3.common.Player.STATE_READY, playWhenReady = true))
+    }
+
+    @Test
+    fun playbackGateTreatsReadyWithPlayWhenReadyAsStartingButKeepsWaiting() {
+        val gate = MediaLauncher.PlaybackStartGate()
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_READY, playWhenReady = true))
+        assertTrue(gate.result())
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_READY, playWhenReady = false))
+        assertTrue(gate.result())
+    }
+
+    @Test
+    fun playbackGateReportsNotStartedForIdleOrFailedRequests() {
+        val gate = MediaLauncher.PlaybackStartGate()
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_IDLE, playWhenReady = true))
+        assertTrue(!gate.poll(isPlaying = false, playbackState = androidx.media3.common.Player.STATE_ENDED, playWhenReady = false))
+        assertTrue(!gate.result())
+    }
 }

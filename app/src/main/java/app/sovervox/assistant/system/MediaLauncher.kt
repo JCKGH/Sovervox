@@ -333,6 +333,28 @@ object MediaLauncher {
     }
 
     /**
+     * Remembers whether the remote player ever admitted it was starting (buffering or ready with
+     * playWhenReady) while polling for real playback. [poll] returns true only once the player is
+     * genuinely playing; [result] preserves the old success semantics for slow streams that are
+     * still buffering when the wait window closes.
+     */
+    internal class PlaybackStartGate {
+        private var wasStarting = false
+
+        fun poll(isPlaying: Boolean, playbackState: Int, playWhenReady: Boolean): Boolean {
+            if (isPlaying) return true
+            if (playbackState == androidx.media3.common.Player.STATE_BUFFERING ||
+                (playbackState == androidx.media3.common.Player.STATE_READY && playWhenReady)
+            ) {
+                wasStarting = true
+            }
+            return false
+        }
+
+        fun result(): Boolean = wasStarting
+    }
+
+    /**
      * Binds a `MediaController` and asks it to play [query] (or to resume when blank).
      * Returns false when the app exposes no Media3/MediaBrowser service, times out, or rejects the request.
      */
@@ -382,24 +404,23 @@ object MediaLauncher {
             // Note: checking `currentMediaItem != null` alone caused false positives on stale items
             // when a search returned 0 results (e.g. AntennaPod kept its old item and stayed STATE_IDLE).
             var started = false
-            var wasStarting = false
+            val gate = PlaybackStartGate()
             for (i in 0 until 20) {
                 kotlinx.coroutines.delay(250)
-                val (playing, starting) = withContext(Dispatchers.Main.immediate) {
-                    val ps = controller.playbackState
-                    val playing = controller.isPlaying
-                    val starting = ps == androidx.media3.common.Player.STATE_BUFFERING ||
-                        (ps == androidx.media3.common.Player.STATE_READY && controller.playWhenReady)
-                    playing to starting
+                val playing = withContext(Dispatchers.Main.immediate) {
+                    gate.poll(
+                        isPlaying = controller.isPlaying,
+                        playbackState = controller.playbackState,
+                        playWhenReady = controller.playWhenReady,
+                    )
                 }
                 if (playing) {
                     started = true
                     break
                 }
-                if (starting) wasStarting = true
             }
             // A slow stream still buffering when the window closes counts as started, as before.
-            started || wasStarting
+            started || gate.result()
         } catch (_: Throwable) {
             false
         } finally {

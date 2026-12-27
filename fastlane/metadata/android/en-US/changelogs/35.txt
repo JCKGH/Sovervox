@@ -1,4 +1,4 @@
 - Bluetooth headset and car voice buttons now open the floating popup instead of the full app, and speak replies/play the ready chime even when locked.
 - Chime and spoken replies route to the connected Bluetooth headset/car, and the wake listener stays on the phone's built-in mic so cars/headsets cannot hijack the capture route.
-- navigate_to now follows your default maps app (System default unless you chose one), with Google Maps turn-by-turn navigation; legacy HERE WeGo defaults migrate to System default.
+- navigate_to now follows your default maps app (System default unless you chose one), with Google Maps turn-by-turn navigation; legacy HERE WeGo defaults migrate to System default once.
 - lookup_contact now returns labeled postal addresses from contacts, including DAVx5/Nextcloud component-only addresses, so navigating to a contact's home works.

@@ -29,9 +29,22 @@ class AudioRouteTest {
         assertEquals(7, chosen?.id)
     }
 
-    @Test fun fallsBackToConnectedA2dpWhenMediaIsStillOnTheSpeaker() {
+    @Test fun respectsExplicitSpeakerSelectionInsteadOfForcingBluetooth() {
+        assertNull(
+            AudioRoute.chooseBluetoothOutput(
+                activeMedia = listOf(c(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)),
+                outputs = listOf(
+                    c(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
+                    c(9, AudioDeviceInfo.TYPE_BLUETOOTH_SCO),
+                    c(8, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+                ),
+            ),
+        )
+    }
+
+    @Test fun withoutAnActiveMediaRoutePrefersConnectedBluetoothA2dp() {
         val chosen = AudioRoute.chooseBluetoothOutput(
-            activeMedia = listOf(c(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)),
+            activeMedia = emptyList(),
             outputs = listOf(
                 c(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
                 c(9, AudioDeviceInfo.TYPE_BLUETOOTH_SCO),

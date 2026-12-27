@@ -165,7 +165,6 @@
             android:name=".ui.AssistTriggerActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.Sovervox.Translucent" />
 

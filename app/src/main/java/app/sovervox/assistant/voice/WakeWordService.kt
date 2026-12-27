@@ -260,6 +260,9 @@ class WakeWordService : Service() {
         val am = runCatching { getSystemService(AudioManager::class.java) }.getOrNull() ?: return
         // Never fight telephony while a call is active.
         if (am.mode != AudioManager.MODE_NORMAL) return
+        // Only pin when Bluetooth audio is connected: without a headset/car, Android's normal
+        // input selection (including wired/USB mics) should be left alone.
+        if (!AudioRoute.hasBluetoothAudio(applicationContext)) return
         val builtin = runCatching {
             am.getDevices(AudioManager.GET_DEVICES_INPUTS)
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
@@ -814,10 +817,18 @@ class WakeWordService : Service() {
                 }
                 return@postDelayed
             }
-            // Fallback when Voxa is not yet bound as the system Default Digital Assistant
+            // Fallback when Sovervox is not yet bound as the system Default Digital Assistant.
+            // Mark this as a wake-word fallback so it keeps the normal lock-screen speech settings
+            // (not the headset-triggered force-voice override) and skips the popup handoff delay.
             val launch = Intent(applicationContext, MainActivity::class.java).apply {
                 action = Intent.ACTION_VOICE_COMMAND
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+                putExtra(MainActivity.EXTRA_ASSIST_FALLBACK, true)
+                putExtra(MainActivity.EXTRA_FORCE_VOICE_OUTPUT, false)
             }
             runCatching { startActivity(launch) }
                 .onFailure {

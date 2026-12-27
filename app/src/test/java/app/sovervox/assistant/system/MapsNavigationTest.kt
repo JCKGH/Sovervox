@@ -1,6 +1,11 @@
 package app.sovervox.assistant.system
 
+import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.pm.ResolveInfo
+import android.net.Uri
 import app.sovervox.assistant.integrations.GeoPlace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -8,6 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 
@@ -100,5 +107,43 @@ class MapsNavigationTest {
         )
         assertEquals("geo", osm.first().data?.scheme)
         assertEquals("net.osmand.plus", osm.first().`package`)
+    }
+
+    @Test
+    fun openMapsWithAmbiguousSystemDefaultLaunchesUnscopedGeoHost() {
+        val app = RuntimeEnvironment.getApplication()
+        val pm = shadowOf(app.packageManager)
+        val google = ComponentName("com.google.android.apps.maps", "com.google.android.maps.MapsActivity")
+        val organic = ComponentName("app.organicmaps", "app.organicmaps.SplashActivity")
+        pm.addActivityIfNotPresent(google)
+        pm.addActivityIfNotPresent(organic)
+        val geoFilter = IntentFilter(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addDataScheme("geo")
+        }
+        pm.addIntentFilterForActivity(google, geoFilter)
+        pm.addIntentFilterForActivity(organic, IntentFilter(geoFilter))
+        // Simulate Android returning the ResolverActivity for the default-resolution probe while
+        // queryIntentActivities still sees the installed geo handlers.
+        val resolver = ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply {
+                packageName = "android"
+                name = "com.android.internal.app.ResolverActivity"
+            }
+        }
+        pm.addResolveInfoForIntent(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")), resolver)
+
+        var launched: Intent? = null
+        val result = DeviceActions.openMaps(
+            ctx = app,
+            destinationQuery = "Home",
+            place = place,
+            mode = "driving",
+            mapsPackage = "",
+            launch = { launched = it },
+        )
+        assertTrue("openMaps should find a geo handler instead of erroring: $result", result.isSuccess)
+        assertEquals("geo", launched?.data?.scheme)
+        assertNull("ambiguous default must be left for Android's chooser", launched?.`package`)
     }
 }

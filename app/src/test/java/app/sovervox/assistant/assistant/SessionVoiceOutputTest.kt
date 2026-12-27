@@ -57,4 +57,21 @@ class SessionVoiceOutputTest {
             controller.stopCurrent()
         }
     }
+
+    @Test fun headsetOverrideDoesNotOverrideSpeakRepliesWhenUnlocked() {
+        val app = RuntimeEnvironment.getApplication()
+        val keyguard = shadowOf(app.getSystemService(KeyguardManager::class.java))
+        keyguard.setKeyguardLocked(false)
+        ConfigStore.save(app, SovervoxConfig(speakReplies = false, speakWhenLocked = false))
+        val controller = controller(app)
+        try {
+            controller.beginVoiceSession(forceVoiceOutput = true)
+            assertFalse(
+                "the headset override only overrides the lock-screen mute default",
+                controller.state.value.voiceOutputEnabled,
+            )
+        } finally {
+            controller.stopCurrent()
+        }
+    }
 }

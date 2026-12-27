@@ -269,7 +269,12 @@ object DeviceActions {
 
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (intent.resolveActivity(ctx.packageManager) != null) {
+            val canHandle = if (intent.`package` == null) {
+                runCatching { ctx.packageManager.queryIntentActivities(intent, 0).isNotEmpty() }.getOrDefault(false)
+            } else {
+                intent.resolveActivity(ctx.packageManager) != null
+            }
+            if (canHandle) {
                 launch(intent)
                 val targetLabel = place?.displayName?.substringBefore(',') ?: destinationQuery.trim()
                 val appLabel = targetPkg?.let { pkg ->

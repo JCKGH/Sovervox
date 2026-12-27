@@ -117,6 +117,13 @@ class MainActivity : ComponentActivity() {
         if ((launchAction == Intent.ACTION_VOICE_COMMAND || launchAction == Intent.ACTION_ASSIST) &&
             intent?.getBooleanExtra(EXTRA_ASSIST_FALLBACK, false) != true
         ) {
+            val locked = runCatching {
+                getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+            }.getOrDefault(false)
+            if (locked) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            }
             runCatching { window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)) }
             runCatching {
                 startActivity(
@@ -137,7 +144,7 @@ class MainActivity : ComponentActivity() {
         )
         window.isNavigationBarContrastEnforced = false
         val controller = SovervoxApp.instance.controller
-        val startVoice = intent?.action == Intent.ACTION_VOICE_COMMAND
+        val startVoice = intent?.action == Intent.ACTION_VOICE_COMMAND || intent?.action == Intent.ACTION_ASSIST
         if (startVoice) {
             // Wake-word fallback path: appear over the keyguard and light the panel like the overlay does.
             setShowWhenLocked(true)
@@ -204,10 +211,15 @@ class MainActivity : ComponentActivity() {
         maybeShowTimerFired(intent)
         // Returning to the foreground is a second chance if Android never reconnected the assistant service.
         WakeWordService.ensureListening(this)
-        if (intent?.action != Intent.ACTION_VOICE_COMMAND) {
-            SovervoxApp.instance.controller.endVoiceSession()
+        val controller = SovervoxApp.instance.controller
+        val action = intent?.action
+        if (action != Intent.ACTION_VOICE_COMMAND && action != Intent.ACTION_ASSIST) {
+            controller.endVoiceSession()
+        } else if (!controller.isDeviceLocked()) {
+            // The headset force-speak override only applies while the phone is locked.
+            controller.endVoiceSession()
         }
-        SovervoxApp.instance.controller.refreshVoiceOutputState()
+        controller.refreshVoiceOutputState()
     }
 
     override fun onNewIntent(intent: Intent) {

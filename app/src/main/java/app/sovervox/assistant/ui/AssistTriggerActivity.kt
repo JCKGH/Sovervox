@@ -23,7 +23,24 @@ class AssistTriggerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
         overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
-        tryHandOff()
+        val locked = runCatching {
+            getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+        }.getOrDefault(false)
+        if (locked) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        val interactive = runCatching {
+            getSystemService(android.os.PowerManager::class.java)?.isInteractive ?: true
+        }.getOrDefault(true)
+        if (!interactive || locked) ScreenWaker.wake(this)
+        // Give the panel a moment to come up if it was off, like WakeWordService does; otherwise
+        // hand off immediately.
+        if (interactive) {
+            tryHandOff()
+        } else {
+            handler.postDelayed({ tryHandOff() }, WAKE_DISPLAY_SETTLE_MS)
+        }
     }
 
     private fun tryHandOff() {
@@ -62,7 +79,11 @@ class AssistTriggerActivity : ComponentActivity() {
             startActivity(
                 Intent(this, MainActivity::class.java).apply {
                     this.action = action ?: Intent.ACTION_VOICE_COMMAND
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                    )
                     putExtra(MainActivity.EXTRA_FORCE_VOICE_OUTPUT, forceVoice)
                     putExtra(MainActivity.EXTRA_ASSIST_FALLBACK, true)
                 },
@@ -80,5 +101,6 @@ class AssistTriggerActivity : ComponentActivity() {
     private companion object {
         const val BIND_POLL_MS = 50L
         const val MAX_BIND_WAIT_ATTEMPTS = 12 // up to ~600 ms for the assistant service to bind
+        const val WAKE_DISPLAY_SETTLE_MS = 220L
     }
 }

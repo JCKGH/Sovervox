@@ -2,6 +2,12 @@
 
 All notable changes to Sovervox are recorded here. Versions are pre-1.0; `versionCode` increases monotonically.
 
+## Unreleased
+
+### Fixed
+- Bluetooth headset and car voice buttons (`ACTION_VOICE_COMMAND` / `ACTION_ASSIST`) now open the floating popup instead of the full app, while keeping any existing \"always use Sovervox\" choice for those buttons across updates. Sessions started that way speak replies and play the ready chime even when the phone is locked.
+- Chime and spoken replies prefer the connected Bluetooth headset/car output, and the wake listener keeps its capture on the phone's built-in microphone so a connected car/headset cannot take over the recorder route (which broke wake detection and A2DP on older car units).
+
 ## 0.9.5 — 2026-12-07
 
 ### Fixed

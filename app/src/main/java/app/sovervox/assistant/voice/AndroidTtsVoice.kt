@@ -41,6 +41,14 @@ internal class AndroidTtsVoice(private val ctx: Context) : SpeechTts {
                 if (active !== request || !stillWanted()) return
                 if (!configured) {
                     runCatching { tts.language = Locale.getDefault() }
+                    runCatching {
+                        tts.setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                    }
                     if (tts.setOnUtteranceProgressListener(listener) != TextToSpeech.SUCCESS) return
                     configured = true
                 }

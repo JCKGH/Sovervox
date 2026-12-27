@@ -167,6 +167,9 @@ class AssistantController(
     private var lockedSessionTainted = false
     private var voiceConfirmJob: Job? = null
     private var pendingUnlockResume: PendingUnlockResume? = null
+    /** True when this session was launched from a headset/car voice trigger, which should speak even on the lock screen. */
+    @Volatile
+    private var forceVoiceOutputForSession: Boolean = false
 
 
     init {
@@ -185,7 +188,11 @@ class AssistantController(
     fun refreshVoiceOutputState() {
         val cfg = ConfigStore.load(appContext)
         val locked = isDeviceLocked()
-        val effectiveSpeak = if (locked) cfg.speakWhenLocked else cfg.speakReplies
+        val effectiveSpeak = when {
+            forceVoiceOutputForSession -> true
+            locked -> cfg.speakWhenLocked
+            else -> cfg.speakReplies
+        }
         val visibleMessages = if (locked) lockedUiMessages.toList() else unlockedUiMessages.toList()
         _state.update {
             it.copy(
@@ -205,6 +212,8 @@ class AssistantController(
     fun toggleVoiceOutput() {
         val locked = isDeviceLocked()
         val next = !_state.value.voiceOutputEnabled
+        // An explicit tap on the composer mute control always wins over a headset-triggered override.
+        if (!next) forceVoiceOutputForSession = false
         if (!next) {
             speech.stopSpeaking()
         }
@@ -214,6 +223,26 @@ class AssistantController(
         }
         _state.update { it.copy(isDeviceLocked = locked, voiceOutputEnabled = next, speaking = if (!next) false else it.speaking) }
     }
+
+    /**
+     * A headset/car voice-button launch asks Sovervox to answer out loud even when the phone is locked
+     * (the lock-screen default is muted). The override lasts for that popup session only, and the
+     * composer's mute toggle still lets the user silence it immediately.
+     */
+    fun beginVoiceSession(forceVoiceOutput: Boolean) {
+        forceVoiceOutputForSession = forceVoiceOutput
+        refreshVoiceOutputState()
+    }
+
+    /** Ends the headset-triggered override when the popup closes, restoring the lock-screen default. */
+    fun endVoiceSession() {
+        if (!forceVoiceOutputForSession) return
+        forceVoiceOutputForSession = false
+        refreshVoiceOutputState()
+    }
+
+    /** True while this session is speaking replies regardless of the lock-screen default. */
+    fun isVoiceOutputForced(): Boolean = forceVoiceOutputForSession
 
     fun openExternalUrl(url: String) {
         val clean = url.trim()
@@ -615,7 +644,7 @@ class AssistantController(
                         // "ready" chime can never fire into a dead microphone.
                         if (!chimePlayed) {
                             chimePlayed = true
-                            WakeChime.play(appContext)
+                            WakeChime.play(appContext, ignoreQuietMode = forceVoiceOutputForSession)
                         }
                         _state.update { it.copy(amplitude = amp) }
                     }

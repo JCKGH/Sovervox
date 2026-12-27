@@ -30,15 +30,15 @@ internal object WakeChime {
     private var active: AudioTrack? = null
     private var cached: ShortArray? = null
 
-    fun play(ctx: Context) {
+    fun play(ctx: Context, ignoreQuietMode: Boolean = false) {
         // Everything (config read, synthesis, playback) happens on the main thread so the audio
         // capture loop that calls this is not held up.
-        handler.post { start(ctx.applicationContext) }
+        handler.post { start(ctx.applicationContext, ignoreQuietMode) }
     }
 
-    private fun start(ctx: Context) {
+    private fun start(ctx: Context, ignoreQuietMode: Boolean) {
         if (!ConfigStore.load(ctx).wakeChimeEnabled) return
-        if (!shouldPlay(ctx)) return
+        if (!shouldPlay(ctx, ignoreQuietMode)) return
         val pcm = cached ?: synthesise().also { cached = it }
         if (pcm.isEmpty()) return
 
@@ -68,6 +68,8 @@ internal object WakeChime {
         }
         active = track
         runCatching {
+            // Prefer the connected headphones/car so the cue is audible where the user is listening.
+            AudioRoute.applyPreferredOutput(ctx, track)
             track.write(pcm, 0, pcm.size)
             track.play()
         }.onFailure {
@@ -85,12 +87,17 @@ internal object WakeChime {
     }
 
     /** True unless the user clearly asked for no sound right now. */
-    private fun shouldPlay(ctx: Context): Boolean {
+    private fun shouldPlay(ctx: Context, ignoreQuietMode: Boolean): Boolean {
         val am = ctx.getSystemService(AudioManager::class.java) ?: return false
-        // Silent and Do Not Disturb are the two ways of saying "stay quiet". Vibrate still speaks
-        // for a readiness cue, so it is allowed.
-        if (am.ringerMode == AudioManager.RINGER_MODE_SILENT) return false
+        // Media volume zero means nothing can be heard on either the speaker or the headset.
         if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return false
+        // A headset-triggered session is an explicit request to talk/listen through the headset, so it
+        // plays even when the phone's ringer is silent or Do Not Disturb is on.
+        if (ignoreQuietMode) return true
+        // Silent and Do Not Disturb are the two ways of saying "stay quiet". Vibrate still speaks
+        // for a readiness cue, so it is allowed. With Bluetooth headphones connected the ringer mode
+        // does not govern their media stream, so a silent phone must not swallow the cue.
+        if (am.ringerMode == AudioManager.RINGER_MODE_SILENT && !AudioRoute.hasBluetoothOutput(ctx)) return false
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) return false
         return true

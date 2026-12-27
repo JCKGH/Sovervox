@@ -58,6 +58,7 @@ class SovervoxVoiceInteractionService : VoiceInteractionService() {
         fromKeyguard: Boolean = false,
         autoListen: Boolean = true,
         preservePhoto: Boolean = false,
+        forceVoiceOutput: Boolean = false,
     ): Boolean {
         if (!fromKeyguard && !preservePhoto && android.os.Build.VERSION.SDK_INT >= 37) {
             val started = runCatching {
@@ -66,24 +67,32 @@ class SovervoxVoiceInteractionService : VoiceInteractionService() {
                         applicationContext,
                         autoListen = autoListen,
                         preservePhoto = false,
+                        forceVoiceOutput = forceVoiceOutput,
                     ),
                 )
                 true
             }.getOrDefault(false)
             if (started) return true
         }
-        return showOverlayDirect(fromKeyguard = fromKeyguard, autoListen = autoListen, preservePhoto = preservePhoto)
+        return showOverlayDirect(
+            fromKeyguard = fromKeyguard,
+            autoListen = autoListen,
+            preservePhoto = preservePhoto,
+            forceVoiceOutput = forceVoiceOutput,
+        )
     }
 
     fun showOverlayDirect(
         fromKeyguard: Boolean = false,
         autoListen: Boolean = true,
         preservePhoto: Boolean = false,
+        forceVoiceOutput: Boolean = false,
     ): Boolean = runCatching {
         val args = Bundle().apply {
             putBoolean("sovervox_keyguard", fromKeyguard)
             putBoolean("sovervox_auto_listen", autoListen)
             putBoolean("sovervox_preserve_photo", preservePhoto)
+            putBoolean("sovervox_force_voice", forceVoiceOutput)
         }
         showSession(args, CAPTURE_SHOW_FLAGS)
         true
@@ -234,7 +243,8 @@ class SovervoxSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwn
         }
         // Both assistant screen-reading switches default to OFF on GrapheneOS; surface that here so
         // the popup can explain and link to the settings instead of silently failing to see anything.
-        controller.refreshVoiceOutputState()
+        // A headset/car voice trigger also asks to be spoken to even when the phone is locked.
+        controller.beginVoiceSession(forceVoiceOutput = args?.getBoolean("sovervox_force_voice", false) ?: false)
         val autoListen = args?.getBoolean("sovervox_auto_listen", true) ?: true
         if (autoListen && controller.speech.hasRecordPermission()) {
             controller.startVoiceTurn()
@@ -269,6 +279,7 @@ class SovervoxSession(ctx: Context) : VoiceInteractionSession(ctx), LifecycleOwn
 
     override fun onDestroy() {
         SovervoxVoiceInteractionService.sessionVisible = false
+        controller.endVoiceSession()
         controller.clearScreenContext()
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         super.onDestroy()

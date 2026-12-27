@@ -312,6 +312,7 @@ class LocalSherpaSpeech(private val ctx: Context) : LocalSpeech {
             .setBufferSizeInBytes(maxOf(minBuf, sampleRate * 4 * 4))
             .build().apply {
                 runCatching { setStartThresholdInFrames(sampleRate / 10) }
+                AudioRoute.applyPreferredOutput(ctx, this)
             }
     }
 

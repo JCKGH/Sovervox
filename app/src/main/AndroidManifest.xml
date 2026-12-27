@@ -154,6 +154,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible handoff so legacy headset/car voice-button triggers open the popup, not the full app.
+             Kept non-exported because MainActivity keeps the intent filters to preserve any existing
+             "always use Sovervox" preferred-activity choice across upgrades. -->
+        <activity
+            android:name=".ui.AssistTriggerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Sovervox.Translucent" />
+
         <activity
             android:name=".ui.TrampolineActivity"
             android:exported="false"

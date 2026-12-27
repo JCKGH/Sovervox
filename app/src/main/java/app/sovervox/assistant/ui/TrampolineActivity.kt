@@ -39,6 +39,7 @@ class TrampolineActivity : ComponentActivity() {
         const val EXTRA_RETURN_PACKAGE = "extra_return_package"
         const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
         const val EXTRA_PRESERVE_PHOTO = "extra_preserve_photo"
+        const val EXTRA_FORCE_VOICE = "extra_force_voice"
         private const val STATE_PHOTO_PATH = "state_photo_path"
         private const val STATE_FROM_OVERLAY = "state_from_overlay"
         private const val STATE_RETURN_PACKAGE = "state_return_package"
@@ -64,11 +65,13 @@ class TrampolineActivity : ComponentActivity() {
             ctx: Context,
             autoListen: Boolean = true,
             preservePhoto: Boolean = false,
+            forceVoiceOutput: Boolean = false,
         ): Intent = Intent(ctx, TrampolineActivity::class.java).apply {
             action = ACTION_SHOW_SESSION_WITH_CAPTURE
             putExtra(EXTRA_FROM_OVERLAY, true)
             putExtra(EXTRA_AUTO_LISTEN, autoListen)
             putExtra(EXTRA_PRESERVE_PHOTO, preservePhoto)
+            putExtra(EXTRA_FORCE_VOICE, forceVoiceOutput)
             addFlags(launchFlags(fromOverlay = true) or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
 
@@ -290,10 +293,12 @@ class TrampolineActivity : ComponentActivity() {
         captureTriggered = true
         val autoListen = intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, true) ?: true
         val preservePhoto = intent?.getBooleanExtra(EXTRA_PRESERVE_PHOTO, false) ?: false
+        val forceVoice = intent?.getBooleanExtra(EXTRA_FORCE_VOICE, false) ?: false
         SovervoxVoiceInteractionService.instance?.showOverlayDirect(
             fromKeyguard = false,
             autoListen = autoListen,
             preservePhoto = preservePhoto,
+            forceVoiceOutput = forceVoice,
         )
         finishAndRemoveTask()
     }

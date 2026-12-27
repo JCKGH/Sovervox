@@ -53,6 +53,7 @@ internal class CloudTtsPlayback(private val ctx: Context, private val http: OkHt
         try {
             player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            AudioRoute.applyPreferredOutput(ctx, player)
             player.setDataSource(file.absolutePath)
             player.setOnCompletionListener { finish(handle, onDone, null) }
             player.setOnErrorListener { _, _, _ ->

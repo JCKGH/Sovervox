@@ -103,10 +103,34 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_DISMISS_KEYGUARD = "sovervox_dismiss_keyguard"
+        const val EXTRA_FORCE_VOICE_OUTPUT = "sovervox_force_voice_output"
+        const val EXTRA_ASSIST_FALLBACK = "sovervox_assist_fallback"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val launchAction = intent?.action
+        // A Bluetooth headset/car voice button resolves to MainActivity (existing users even have
+        // an "always" preferred-activity entry pinned to it). Hand off to the popup instead of
+        // drawing the full app. AssistTriggerActivity falls back here with EXTRA_ASSIST_FALLBACK
+        // only when Sovervox is not bound as the system Default Digital Assistant.
+        if ((launchAction == Intent.ACTION_VOICE_COMMAND || launchAction == Intent.ACTION_ASSIST) &&
+            intent?.getBooleanExtra(EXTRA_ASSIST_FALLBACK, false) != true
+        ) {
+            runCatching { window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)) }
+            runCatching {
+                startActivity(
+                    Intent(this, AssistTriggerActivity::class.java).apply {
+                        action = launchAction
+                        addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    },
+                )
+            }
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+            finish()
+            return
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -118,6 +142,11 @@ class MainActivity : ComponentActivity() {
             // Wake-word fallback path: appear over the keyguard and light the panel like the overlay does.
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+            controller.beginVoiceSession(
+                forceVoiceOutput = intent?.getBooleanExtra(EXTRA_FORCE_VOICE_OUTPUT, false) == true,
+            )
+        } else {
+            controller.endVoiceSession()
         }
         maybeDismissKeyguard(intent)
         handleIncomingSharedImage(intent)
@@ -175,6 +204,9 @@ class MainActivity : ComponentActivity() {
         maybeShowTimerFired(intent)
         // Returning to the foreground is a second chance if Android never reconnected the assistant service.
         WakeWordService.ensureListening(this)
+        if (intent?.action != Intent.ACTION_VOICE_COMMAND) {
+            SovervoxApp.instance.controller.endVoiceSession()
+        }
         SovervoxApp.instance.controller.refreshVoiceOutputState()
     }
 
@@ -184,7 +216,22 @@ class MainActivity : ComponentActivity() {
         maybeDismissKeyguard(intent)
         handleIncomingSharedImage(intent)
         maybeShowTimerFired(intent)
-        if (intent.action == Intent.ACTION_VOICE_COMMAND) {
+        if (intent.action == Intent.ACTION_VOICE_COMMAND || intent.action == Intent.ACTION_ASSIST) {
+            if (intent.getBooleanExtra(EXTRA_ASSIST_FALLBACK, false) != true) {
+                // Already in the app: still show the popup rather than starting a full-screen turn.
+                runCatching {
+                    startActivity(
+                        Intent(this, AssistTriggerActivity::class.java).apply {
+                            action = intent.action
+                            addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                        },
+                    )
+                }
+                return
+            }
+            SovervoxApp.instance.controller.beginVoiceSession(
+                forceVoiceOutput = intent.getBooleanExtra(EXTRA_FORCE_VOICE_OUTPUT, false),
+            )
             SovervoxApp.instance.controller.startVoiceTurn()
         }
     }

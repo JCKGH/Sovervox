@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -124,9 +126,13 @@ class WakeWordService : Service() {
     private var wakeCpuLock: android.os.PowerManager.WakeLock? = null
     private var screenWakeLock: android.os.PowerManager.WakeLock? = null
     private var screenReceiver: BroadcastReceiver? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     /** Set by screen-transition broadcasts: reset VAD/KWS stream state but keep AudioRecord alive. */
     @Volatile
     private var resetStreamRequested = false
+    /** Set when a Bluetooth/audio route changes so the wake recorder reopens on the pinned phone mic. */
+    @Volatile
+    private var captureRouteResetRequested = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -165,6 +171,7 @@ class WakeWordService : Service() {
         // AudioRecord thread while the screen is off / locked (same pattern as Robot's Listener).
         acquireCpuWakeLock()
         registerScreenStateReceiver()
+        registerAudioDeviceCallback()
         // Always restart worker so updated wake phrase / sensitivity take effect immediately
         stopFlag = true
         worker?.interrupt()
@@ -182,6 +189,7 @@ class WakeWordService : Service() {
         stopFlag = true
         worker?.interrupt()
         worker = null
+        unregisterAudioDeviceCallback()
         unregisterScreenStateReceiver()
         releaseCpuWakeLock()
         runCatching { screenWakeLock?.let { if (it.isHeld) it.release() } }
@@ -237,6 +245,59 @@ class WakeWordService : Service() {
     private fun unregisterScreenStateReceiver() {
         screenReceiver?.let { runCatching { unregisterReceiver(it) } }
         screenReceiver = null
+    }
+
+    /**
+     * Keeps the always-on wake recorder on the phone's built-in microphone while a Bluetooth
+     * headset/car is connected. Without this, opening the continuous AudioRecord can make Android
+     * route capture through the remote HFP microphone (SCO), which tears down A2DP on older car head
+     * units and leaves the wake listener on a route the headset is not feeding.
+     *
+     * Route the AudioRecord itself: Android 17's AudioService rejects a bare built-in mic in
+     * setCommunicationDevice() ("invalid device ... role:input type:mic").
+     */
+    private fun pinRecorderToBuiltinMic(recorder: AudioRecord, source: Int) {
+        val am = runCatching { getSystemService(AudioManager::class.java) }.getOrNull() ?: return
+        // Never fight telephony while a call is active.
+        if (am.mode != AudioManager.MODE_NORMAL) return
+        val builtin = runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        }.getOrNull() ?: return
+        val ok = runCatching { recorder.setPreferredDevice(builtin) }.getOrDefault(false)
+        android.util.Log.i(
+            "SovervoxWake",
+            "Capture preferred device -> built-in mic ok=$ok source=${sourceLabel(source)}",
+        )
+    }
+
+    private fun registerAudioDeviceCallback() {
+        if (audioDeviceCallback != null) return
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (addedDevices.any { AudioRoute.isBluetoothAudio(it.type) }) onExternalAudioRouteChanged("added")
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (removedDevices.any { AudioRoute.isBluetoothAudio(it.type) }) onExternalAudioRouteChanged("removed")
+            }
+        }
+        runCatching {
+            val am = getSystemService(AudioManager::class.java) ?: return
+            am.registerAudioDeviceCallback(cb, android.os.Handler(android.os.Looper.getMainLooper()))
+            audioDeviceCallback = cb
+        }
+    }
+
+    private fun unregisterAudioDeviceCallback() {
+        val cb = audioDeviceCallback ?: return
+        audioDeviceCallback = null
+        runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) }
+    }
+
+    private fun onExternalAudioRouteChanged(change: String) {
+        android.util.Log.i("SovervoxWake", "Bluetooth audio route $change — reopening wake capture on built-in mic")
+        if (!handoff.pending && !stopFlag) captureRouteResetRequested = true
     }
 
     @SuppressLint("MissingPermission")
@@ -379,6 +440,7 @@ class WakeWordService : Service() {
                     // Stream is already torn down while paused, so a queued screen-transition reset must
                     // not force another teardown the moment listening resumes (that ate the next phrase).
                     resetStreamRequested = false
+                    captureRouteResetRequested = false
                     _statusDetail.value = "Paused during active turn"
                     Thread.sleep(80)
                     continue
@@ -424,6 +486,9 @@ class WakeWordService : Service() {
                 }
 
                 try {
+                    // Pin before starting so Bluetooth connections never move the always-on listener
+                    // onto a remote HFP route (which breaks A2DP on older car units).
+                    pinRecorderToBuiltinMic(recorder, usedSource)
                     recorder.startRecording()
                     if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                         _lastError.value = "AudioRecord refused to start recording."
@@ -447,7 +512,7 @@ class WakeWordService : Service() {
                     resetStreamRequested = false
                     android.util.Log.i(
                         "SovervoxWake",
-                        "Recorder open: source=${sourceLabel(usedSource)} interactive=${isInteractive()} keyguard=${isKeyguardLocked()}",
+                        "Recorder open: source=${sourceLabel(usedSource)} routed=${recorder.routedDevice?.type} interactive=${isInteractive()} keyguard=${isKeyguardLocked()}",
                     )
 
                     while (!stopFlag && !handoff.pending) {
@@ -459,6 +524,18 @@ class WakeWordService : Service() {
                             // preRoll / verifyBuffer are deliberately kept: a phrase started just before
                             // the screen transition stays complete instead of being clipped.
                             android.util.Log.d("SovervoxWake", "Reset KWS stream after screen transition (AudioRecord kept alive)")
+                        }
+                        if (captureRouteResetRequested) {
+                            // A headset/car connected or disconnected: reopen the recorder under the
+                            // built-in-mic pin instead of keeping an active route that may not feed audio.
+                            captureRouteResetRequested = false
+                            android.util.Log.i("SovervoxWake", "Capture route changed — reopening AudioRecord on built-in mic")
+                            stream?.release()
+                            stream = null
+                            vad.reset()
+                            preRoll.clear()
+                            verifyBuffer.clear()
+                            break
                         }
                         val n = recorder.read(shortBuf, 0, shortBuf.size)
                         if (n <= 0) {

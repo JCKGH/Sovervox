@@ -58,7 +58,7 @@ object ToolDefinitions {
         put(
             fn(
                 "lookup_contact",
-                "Find a person's phone number or email from the phone's contacts (including DAVx5 Nextcloud contacts). Always call this before making a call or sending an SMS if you only have a name.",
+                "Find a person's phone number, email, or postal address from the phone's contacts (including DAVx5 Nextcloud contacts). Always call this before making a call, sending an SMS, or navigating to a contact's saved address if you only have a name.",
                 mapOf("query" to prop("string", "Person's name or nickname")),
                 listOf("query"),
             ),
@@ -233,11 +233,11 @@ object ToolDefinitions {
             ),
         )
 
-        // Maps / HERE WeGo
+        // Maps / navigation
         put(
             fn(
                 "navigate_to",
-                "Find a place or address (using OpenStreetMap Nominatim) and open it in HERE WeGo Maps ready to start routing.",
+                "Find a place or address (using OpenStreetMap Nominatim) and open it for navigation in the user's default maps app (or the Maps App selected in Settings).",
                 mapOf(
                     "destination" to prop("string", "Address, place name, or business name to route to"),
                     "mode" to prop("string", "Travel mode", listOf("driving", "walking", "transit", "bicycle")),

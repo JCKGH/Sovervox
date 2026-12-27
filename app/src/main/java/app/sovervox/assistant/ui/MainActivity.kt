@@ -1484,7 +1484,7 @@ private fun SettingsScreen(
                 options = mapsOptions,
                 onSelect = { chosen ->
                     val pkg = installedMapsApps.firstOrNull { it.second == chosen }?.first.orEmpty()
-                    cfg = cfg.copy(preferredMapsPackage = pkg)
+                    cfg = cfg.copy(preferredMapsPackage = pkg, preferredMapsPackageExplicit = true)
                     ConfigStore.save(ctx, cfg)
                 },
             )

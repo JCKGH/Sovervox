@@ -7,6 +7,7 @@ import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Nickname
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.provider.ContactsContract.CommonDataKinds.StructuredPostal
 import android.provider.ContactsContract.Data
 import androidx.core.content.ContextCompat
 import java.text.Normalizer
@@ -18,11 +19,14 @@ enum class MatchConfidence {
     FUZZY,
 }
 
+data class ContactAddress(val label: String, val formatted: String)
+
 data class ContactResult(
     val id: Long,
     val displayName: String,
     val phones: List<Pair<String, String>>, // label -> number
     val emails: List<String>,
+    val addresses: List<ContactAddress> = emptyList(),
     val score: Int = 100,
     val confidence: MatchConfidence = MatchConfidence.HIGH,
 )
@@ -128,6 +132,44 @@ object ContactsHelper {
         return prev[b.length]
     }
 
+    private fun cleanAddressPart(value: String?): String =
+        value?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+
+    /**
+     * Builds one navigable address string from ContactsContract StructuredPostal columns. DAVx5 and
+     * some cloud providers leave FORMATTED_ADDRESS empty and only fill the component columns, while
+     * others supply only a preformatted address, so accept either.
+     */
+    internal fun formatPostalAddress(
+        formatted: String?,
+        street: String?,
+        poBox: String?,
+        neighborhood: String?,
+        city: String?,
+        region: String?,
+        postcode: String?,
+        country: String?,
+    ): String {
+        cleanAddressPart(formatted).takeIf { it.isNotEmpty() }?.let { return it }
+        val parts = buildList {
+            val streetLine = listOf(cleanAddressPart(street), cleanAddressPart(poBox))
+                .filter { it.isNotEmpty() }
+                .joinToString(", ")
+            if (streetLine.isNotEmpty()) add(streetLine)
+            cleanAddressPart(neighborhood).takeIf { it.isNotEmpty() }?.let(::add)
+            val cityLine = buildList {
+                cleanAddressPart(city).takeIf { it.isNotEmpty() }?.let(::add)
+                val regionPostcode = listOf(cleanAddressPart(region), cleanAddressPart(postcode))
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ")
+                if (regionPostcode.isNotEmpty()) add(regionPostcode)
+            }.joinToString(", ")
+            if (cityLine.isNotEmpty()) add(cityLine)
+            cleanAddressPart(country).takeIf { it.isNotEmpty() }?.let(::add)
+        }
+        return parts.joinToString(", ")
+    }
+
     private fun phoneticSkeleton(s: String): String {
         val clean = s.replace(" ", "")
         if (clean.isEmpty()) return ""
@@ -195,6 +237,7 @@ object ContactsHelper {
         val ids = scored.map { it.id }
         val phones = HashMap<Long, MutableList<Pair<String, String>>>()
         val emails = HashMap<Long, MutableList<String>>()
+        val addresses = HashMap<Long, MutableList<ContactAddress>>()
         val placeholders = ids.joinToString(",") { "?" }
         val sel = "${Data.CONTACT_ID} IN ($placeholders) AND ${Data.MIMETYPE} IN (?, ?)"
         val args = ids.map { it.toString() } + listOf(Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE)
@@ -228,17 +271,89 @@ object ContactsHelper {
             }
         }
 
+        val addressArgs = ids.map { it.toString() } +
+            listOf(StructuredPostal.CONTENT_ITEM_TYPE, "vnd.android.cursor.item/postal-address")
+        cr.query(
+            Data.CONTENT_URI,
+            arrayOf(
+                Data.CONTACT_ID,
+                Data.DATA1, // formatted address
+                Data.DATA2, // type (HOME / WORK / OTHER)
+                Data.DATA3, // custom label
+                Data.DATA4, // street
+                Data.DATA5, // PO box
+                Data.DATA6, // neighborhood
+                Data.DATA7, // city
+                Data.DATA8, // region / state
+                Data.DATA9, // postcode
+                Data.DATA10, // country
+            ),
+            "${Data.CONTACT_ID} IN ($placeholders) AND ${Data.MIMETYPE} IN (?, ?)",
+            addressArgs.toTypedArray(),
+            "${Data.IS_SUPER_PRIMARY} DESC, ${Data._ID}",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val type = if (c.isNull(2)) StructuredPostal.TYPE_OTHER else c.getInt(2)
+                val customLabel = c.getString(3)
+                val label = runCatching {
+                    StructuredPostal.getTypeLabel(ctx.resources, type, customLabel).toString()
+                }.getOrDefault("Address").ifBlank { "Address" }
+                val formatted = formatPostalAddress(
+                    formatted = c.getString(1),
+                    street = c.getString(4),
+                    poBox = c.getString(5),
+                    neighborhood = c.getString(6),
+                    city = c.getString(7),
+                    region = c.getString(8),
+                    postcode = c.getString(9),
+                    country = c.getString(10),
+                )
+                if (formatted.isEmpty()) continue
+                val list = addresses.getOrPut(id) { mutableListOf() }
+                if (list.none { it.formatted.equals(formatted, ignoreCase = true) }) {
+                    list += ContactAddress(label = label, formatted = formatted)
+                }
+            }
+        }
+
         return scored.map { s ->
             ContactResult(
                 id = s.id,
                 displayName = s.name,
                 phones = phones[s.id].orEmpty(),
                 emails = emails[s.id].orEmpty(),
+                addresses = addresses[s.id].orEmpty(),
                 score = s.score,
                 confidence = s.conf,
             )
         }
     }
+
+    /** Tool-result JSON for lookup_contact: names, match confidence, phone/email and labeled postal addresses. */
+    internal fun lookupJson(matches: List<ContactResult>): String = org.json.JSONArray().apply {
+        matches.forEach { c ->
+            put(
+                org.json.JSONObject().apply {
+                    put("name", c.displayName)
+                    put("match_confidence", c.confidence.name.lowercase())
+                    put("match_score", c.score)
+                    put("phones", org.json.JSONArray(c.phones.map { "${it.first}: ${it.second}" }))
+                    if (c.emails.isNotEmpty()) put("emails", org.json.JSONArray(c.emails))
+                    if (c.addresses.isNotEmpty()) {
+                        put("addresses", org.json.JSONArray().apply {
+                            c.addresses.forEach { a ->
+                                put(org.json.JSONObject().apply {
+                                    put("label", a.label)
+                                    put("address", a.formatted)
+                                })
+                            }
+                        })
+                    }
+                },
+            )
+        }
+    }.toString()
 
     private fun digitsOnly(s: String): String = s.filter { it.isDigit() }
 }

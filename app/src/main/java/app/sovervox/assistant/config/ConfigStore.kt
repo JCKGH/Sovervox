@@ -156,13 +156,18 @@ data class SovervoxConfig(
     val preferredCallApp: String = "",
     val preferredMessageApp: String = "",
     val preferredClockPackage: String = "com.google.android.deskclock",
-    val preferredMapsPackage: String = "com.here.app.maps",
+    /** Blank = follow Android's default maps app (System default). */
+    val preferredMapsPackage: String = "",
+    /** True once the user explicitly picked a Maps App in Settings; false means the old HERE default was implicit. */
+    val preferredMapsPackageExplicit: Boolean = false,
     val preferredMusicPackage: String = "com.apple.android.music",
     val preferredPodcastPackage: String = "de.danoeh.antennapod",
     val preferredCalendarId: Long? = null,
     val systemPromptExtra: String = "",
     val useDynamicColors: Boolean = false,
 )
+
+private const val LEGACY_DEFAULT_MAPS_PACKAGE = "com.here.app.maps"
 
 object ConfigStore {
     const val SECRET_LLM_KEY = "llm_api_key"
@@ -228,7 +233,15 @@ object ConfigStore {
                 preferredCallApp = j.optString("preferredCallApp", ""),
                 preferredMessageApp = j.optString("preferredMessageApp", ""),
                 preferredClockPackage = j.optString("preferredClockPackage", "com.google.android.deskclock"),
-                preferredMapsPackage = j.optString("preferredMapsPackage", "com.here.app.maps"),
+                preferredMapsPackage = run {
+                    val saved = j.optString("preferredMapsPackage", "")
+                    val explicit = j.optBoolean("preferredMapsPackageExplicit", false)
+                    // 0.9.5 and earlier wrote com.here.app.maps as an implicit default into every saved
+                    // config. Migrate that legacy value to System default once; an explicit HERE choice
+                    // (made in Settings on 0.9.6+) sets preferredMapsPackageExplicit and is preserved.
+                    if (!explicit && saved == LEGACY_DEFAULT_MAPS_PACKAGE) "" else saved
+                },
+                preferredMapsPackageExplicit = j.optBoolean("preferredMapsPackageExplicit", false),
                 preferredMusicPackage = j.optString("preferredMusicPackage", "com.apple.android.music"),
                 preferredPodcastPackage = j.optString("preferredPodcastPackage", "de.danoeh.antennapod"),
                 preferredCalendarId = if (j.has("preferredCalendarId") && !j.isNull("preferredCalendarId")) j.getLong("preferredCalendarId") else null,
@@ -287,6 +300,7 @@ object ConfigStore {
             put("preferredMessageApp", cfg.preferredMessageApp.trim())
             put("preferredClockPackage", cfg.preferredClockPackage.trim())
             put("preferredMapsPackage", cfg.preferredMapsPackage.trim())
+            put("preferredMapsPackageExplicit", cfg.preferredMapsPackageExplicit)
             put("preferredMusicPackage", cfg.preferredMusicPackage.trim())
             put("preferredPodcastPackage", cfg.preferredPodcastPackage.trim())
             if (cfg.preferredCalendarId != null) put("preferredCalendarId", cfg.preferredCalendarId) else put("preferredCalendarId", JSONObject.NULL)

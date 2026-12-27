@@ -172,13 +172,89 @@ object DeviceActions {
         if (n == 0) "No timer was running." else "Cancelled $n timer${if (n == 1) "" else "s"}."
     }
 
+    private const val GOOGLE_MAPS_PACKAGE = "com.google.android.apps.maps"
+    private const val HERE_WE_GO_PACKAGE = "com.here.app.maps"
+
     /**
-     * Opens HERE WeGo (or preferred maps app) directly to a route or geocoded pin.
-     * Order of intents for HERE WeGo:
-     * 1) here.directions://v1.0/mylocation/<lat>,<lon>,<name>?m=<d|w|pt|b>
-     * 2) geo:<lat>,<lon>?q=<lat>,<lon>(<name>)
-     * 3) geo:0,0?q=<query> (when geocoding wasn't possible)
+     * Resolves Android's current default maps app for geo: links. Returns null when there is no
+     * unambiguous handler (for example a resolver chooser), so the caller can leave the geo intent
+     * unscoped and let Android ask the user.
      */
+    private fun defaultMapsPackage(ctx: Context): String? {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
+        val resolved = runCatching {
+            ctx.packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrNull() ?: return null
+        val pkg = resolved.activityInfo?.packageName ?: return null
+        if (pkg == "android" || pkg == ctx.packageName) return null
+        return pkg
+    }
+
+    /**
+     * Candidate intents for a navigation request, in order. A selected Maps App is honored; with
+     * System default the system's default geo: handler is used. Google Maps gets its turn-by-turn
+     * google.navigation: scheme and HERE WeGo keeps here.directions:; all other apps get geo:.
+     */
+    internal fun mapsNavigationIntents(
+        destinationQuery: String,
+        place: GeoPlace?,
+        mode: String?,
+        targetPackage: String?,
+    ): List<Intent> {
+        val query = destinationQuery.trim()
+        val encodedQuery = Uri.encode(query)
+        val normalizedMode = mode?.lowercase()
+        val hereMode = when (normalizedMode) {
+            "walking" -> "w"
+            "transit" -> "pt"
+            "bicycle" -> "b"
+            else -> "d"
+        }
+        val googleMode = when (normalizedMode) {
+            "walking" -> "w"
+            "transit" -> "r"
+            "bicycle" -> "b"
+            else -> "d"
+        }
+        val coords = place?.let {
+            String.format(Locale.US, "%.6f", it.lat) to String.format(Locale.US, "%.6f", it.lon)
+        }
+        val label = Uri.encode(query)
+        return buildList {
+            if (targetPackage == GOOGLE_MAPS_PACKAGE) {
+                val q = coords?.let { "${it.first},${it.second}" } ?: encodedQuery
+                add(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("google.navigation:q=$q&mode=$googleMode"),
+                    ).setPackage(GOOGLE_MAPS_PACKAGE),
+                )
+            }
+            if (targetPackage == HERE_WE_GO_PACKAGE && coords != null) {
+                add(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("here.directions://v1.0/mylocation/${coords.first},${coords.second},$label?m=$hereMode"),
+                    ).setPackage(HERE_WE_GO_PACKAGE),
+                )
+            }
+            if (coords != null) {
+                add(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("geo:${coords.first},${coords.second}?q=${coords.first},${coords.second}($label)"),
+                    ).apply { targetPackage?.let(::setPackage) },
+                )
+            }
+            add(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("geo:0,0?q=$encodedQuery"),
+                ).apply { targetPackage?.let(::setPackage) },
+            )
+        }
+    }
+
     fun openMaps(
         ctx: Context,
         destinationQuery: String,
@@ -187,48 +263,21 @@ object DeviceActions {
         mapsPackage: String,
         launch: (Intent) -> Unit = { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
     ): Result<String> = runCatching {
-        val pkg = mapsPackage.trim().takeIf { it.isNotEmpty() && isInstalled(ctx, it) }
-        val modeCode = when (mode?.lowercase()) {
-            "walking" -> "w"
-            "transit" -> "pt"
-            "bicycle" -> "b"
-            else -> "d"
-        }
-
-        val candidates = buildList {
-            if (place != null) {
-                val latStr = String.format(Locale.US, "%.6f", place.lat)
-                val lonStr = String.format(Locale.US, "%.6f", place.lon)
-                val label = Uri.encode(destinationQuery.trim())
-                if (pkg == "com.here.app.maps") {
-                    add(
-                        Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse("here.directions://v1.0/mylocation/$latStr,$lonStr,$label?m=$modeCode"),
-                        ).setPackage(pkg),
-                    )
-                }
-                add(
-                    Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("geo:$latStr,$lonStr?q=$latStr,$lonStr($label)"),
-                    ).apply { pkg?.let(::setPackage) },
-                )
-            }
-            add(
-                Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("geo:0,0?q=${Uri.encode(destinationQuery.trim())}"),
-                ).apply { pkg?.let(::setPackage) },
-            )
-        }
+        val configured = mapsPackage.trim().takeIf { it.isNotEmpty() && isInstalled(ctx, it) }
+        val targetPkg = configured ?: defaultMapsPackage(ctx)
+        val candidates = mapsNavigationIntents(destinationQuery, place, mode, targetPkg)
 
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (intent.resolveActivity(ctx.packageManager) != null) {
                 launch(intent)
-                val targetLabel = place?.displayName?.substringBefore(',') ?: destinationQuery
-                return@runCatching "Opened maps for $targetLabel."
+                val targetLabel = place?.displayName?.substringBefore(',') ?: destinationQuery.trim()
+                val appLabel = targetPkg?.let { pkg ->
+                    runCatching {
+                        ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString()
+                    }.getOrNull()
+                }
+                return@runCatching if (appLabel != null) "Opened $appLabel for $targetLabel." else "Opened maps for $targetLabel."
             }
         }
         error("No maps app available to handle directions.")

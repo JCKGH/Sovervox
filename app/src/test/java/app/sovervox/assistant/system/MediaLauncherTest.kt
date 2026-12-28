@@ -194,4 +194,16 @@ class MediaLauncherTest {
         assertTrue(!MediaLauncher.prefersPlayFromSearchForSearch("androidx.media3.session.MediaSessionService", true))
         assertTrue(!MediaLauncher.prefersPlayFromSearchForSearch(null, true))
     }
+
+    @Test
+    fun fallbackQueryBuildsSearchTextFromParts() {
+        assertEquals(
+            "Popular Monster Falling in Reverse",
+            MediaLauncher.fallbackQuery(title = "Popular Monster", artist = "Falling in Reverse", album = null),
+        )
+        assertEquals("Popular Monster", MediaLauncher.fallbackQuery(title = "Popular Monster", artist = null, album = null))
+        assertEquals("Nevermind Nirvana", MediaLauncher.fallbackQuery(title = null, artist = "Nirvana", album = "Nevermind"))
+        assertEquals("Queen", MediaLauncher.fallbackQuery(title = null, artist = "Queen", album = null))
+        assertEquals("", MediaLauncher.fallbackQuery(null, null, null))
+    }
 }

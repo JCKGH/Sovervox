@@ -116,7 +116,7 @@ object MediaLauncher {
         val pkg = musicPackage.trim().ifEmpty { DEFAULT_MUSIC_PACKAGE }
         val label = appLabel(ctx, pkg)
         require(isInstalled(ctx, pkg)) { "$label is not installed." }
-        val cleanQuery = query?.trim().orEmpty()
+        val cleanQuery = query?.trim().orEmpty().ifEmpty { fallbackQuery(title, artist, album) }
         val target = describeTarget(cleanQuery, artist, album, title)
 
         // Try Media3 / MediaBrowser search first when the player exposes a MediaSessionService
@@ -309,6 +309,25 @@ object MediaLauncher {
     )
 
     // ---------------------------------------------------------------- internals
+
+    /**
+     * The search text to use when the model supplied parts (title/artist/album) but left `query` empty.
+     * "play Popular Monster by Falling in Reverse" can arrive with only `title` and `artist` filled;
+     * treating that as an empty query takes the "resume" branch and plays the app's saved queue.
+     */
+    internal fun fallbackQuery(title: String?, artist: String?, album: String?): String {
+        fun clean(v: String?) = v?.trim().orEmpty()
+        val t = clean(title)
+        val ar = clean(artist)
+        val al = clean(album)
+        return when {
+            t.isNotEmpty() && ar.isNotEmpty() -> "$t $ar"
+            t.isNotEmpty() -> t
+            al.isNotEmpty() && ar.isNotEmpty() -> "$al $ar"
+            al.isNotEmpty() -> al
+            else -> ar
+        }
+    }
 
     private fun describeTarget(query: String, artist: String?, album: String?, title: String?): String {
         val best = query.ifEmpty { title?.trim().orEmpty() }.ifEmpty { artist?.trim().orEmpty() }.ifEmpty { album?.trim().orEmpty() }
